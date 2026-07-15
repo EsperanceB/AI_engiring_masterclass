@@ -1,4 +1,4 @@
-## ⚙️ Why an LLM Wouldn’t Work Well Here
+##  Why an LLM Wouldn’t Work Well Here
 
 ### **1. Nature of the Problem**
 Your SaaS forecasting and scoring pipeline deals with **structured, numeric, time‑series data** — usage logs, API calls, subscription events, etc.  
@@ -25,7 +25,7 @@ LLMs, by contrast, are **opaque** and **non‑deterministic** — not ideal for 
 
 ---
 
-## 💡 When an LLM *Could* Help
+##  When an LLM *Could* Help
 
 LLMs can complement, not replace, your ML pipeline in **meta‑tasks**:
 
@@ -40,7 +40,7 @@ In these cases, the LLM acts as a **semantic layer** on top of your quantitative
 
 ---
 
-## 🧠 Best Approach: Hybrid ML + LLM Architecture
+##  Best Approach: Hybrid ML + LLM Architecture
 
 | Layer | Technology | Purpose |
 |-------|-------------|----------|
@@ -53,7 +53,7 @@ This hybrid approach keeps **LLMs where they shine — language and reasoning �
 
 ---
 
-## 🧩 Summary
+##  Summary
 - LLMs alone can’t forecast numeric usage or score customers reliably.  
 - ML models are the backbone for prediction and scoring.  
 - LLMs can *augment* the pipeline by interpreting results, generating hypotheses, and improving decision‑making.  
