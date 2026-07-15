@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Engineering Mastery Roadmap — The Northwind Path</title>
+<style>
+  :root{
+    --bg:#0b1020; --panel:#141c33; --panel2:#1b2547; --ink:#eaf0ff; --muted:#9fb0d6;
+    --line:#26325a; --accent:#5b8cff; --accent2:#37d9a0; --gold:#ffce54; --danger:#ff6b6b;
+    --chip:#233158; --shadow:0 8px 30px rgba(0,0,0,.35);
+    --radius:16px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 700px at 10% -10%,#16224a 0%,var(--bg) 55%) fixed,var(--bg);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5; -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--accent)}
+  .wrap{max-width:1120px;margin:0 auto;padding:28px 20px 90px}
+  header.top{
+    display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;justify-content:space-between;
+    border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:26px;
+  }
+  .title h1{margin:0 0 6px;font-size:29px;letter-spacing:.2px}
+  .title p{margin:0;color:var(--muted);max-width:640px;font-size:14.5px}
+  .badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .badge{background:var(--chip);border:1px solid var(--line);color:var(--muted);
+    font-size:11px;padding:4px 10px;border-radius:999px;letter-spacing:.4px;text-transform:uppercase}
+  /* overall progress ring + bar */
+  .stats{display:flex;gap:18px;align-items:center;background:var(--panel);
+    border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow)}
+  .ring{--p:0;width:92px;height:92px;border-radius:50%;flex:0 0 auto;
+    background:conic-gradient(var(--accent2) calc(var(--p)*1%),#223 0);
+    display:grid;place-items:center;position:relative}
+  .ring::before{content:"";position:absolute;inset:9px;border-radius:50%;background:var(--panel)}
+  .ring span{position:relative;font-weight:700;font-size:20px}
+  .statmeta{font-size:13px;color:var(--muted);min-width:150px}
+  .statmeta b{color:var(--ink);font-size:15px}
+  .controls{display:flex;gap:10px;margin:22px 0 8px;flex-wrap:wrap}
+  button.btn{background:var(--panel2);border:1px solid var(--line);color:var(--ink);
+    padding:9px 14px;border-radius:10px;font-size:13px;cursor:pointer;transition:.15s}
+  button.btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+  button.btn.ghost{background:transparent}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12.5px;margin:8px 0 20px}
+  .legend .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}
+
+  /* roadmap track */
+  .roadmap{position:relative;margin:10px 0 34px}
+  .track{display:flex;gap:14px;overflow-x:auto;padding:6px 2px 16px;scroll-snap-type:x proximity}
+  .node{scroll-snap-align:start;flex:0 0 210px;background:var(--panel);border:1px solid var(--line);
+    border-radius:14px;padding:14px;cursor:pointer;transition:.18s;position:relative}
+  .node:hover{border-color:var(--accent);transform:translateY(-2px)}
+  .node .ph{font-size:11px;color:var(--muted);letter-spacing:.6px;text-transform:uppercase}
+  .node h4{margin:6px 0 8px;font-size:15px}
+  .node .mini{height:7px;border-radius:6px;background:#22305a;overflow:hidden}
+  .node .mini i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));width:0}
+  .node .pct{font-size:11px;color:var(--muted);margin-top:6px}
+  .node.done{border-color:var(--accent2)}
+  .node .tag{position:absolute;top:10px;right:10px;font-size:10px;background:var(--chip);
+    padding:2px 7px;border-radius:999px;color:var(--muted)}
+
+  /* phase sections */
+  .phase{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    margin:16px 0;overflow:hidden;box-shadow:var(--shadow)}
+  .phead{display:flex;align-items:center;gap:14px;padding:16px 18px;cursor:pointer;
+    background:linear-gradient(180deg,rgba(91,140,255,.08),transparent)}
+  .phead .num{width:40px;height:40px;flex:0 0 auto;border-radius:11px;display:grid;place-items:center;
+    font-weight:700;background:var(--panel2);border:1px solid var(--line)}
+  .phead h3{margin:0;font-size:17px}
+  .phead .sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+  .phead .right{margin-left:auto;text-align:right;min-width:120px}
+  .phead .pbar{height:8px;width:120px;border-radius:6px;background:#22305a;overflow:hidden;margin-top:6px}
+  .phead .pbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  .phead .caret{transition:.2s;color:var(--muted);font-size:20px;margin-left:6px}
+  .phase.open .caret{transform:rotate(90deg)}
+  .pbody{display:none;padding:4px 18px 18px}
+  .phase.open .pbody{display:block}
+  .anchor{background:var(--panel2);border:1px dashed var(--line);border-left:3px solid var(--gold);
+    border-radius:10px;padding:11px 14px;margin:10px 0 16px;font-size:13px;color:#e7ecff}
+  .anchor b{color:var(--gold)}
+  .modblock{margin:14px 0}
+  .modblock h5{margin:0 0 4px;font-size:14px;color:var(--accent2);letter-spacing:.2px}
+  .modblock .obj{color:var(--muted);font-size:12.5px;margin:0 0 10px}
+  ul.checklist{list-style:none;margin:0;padding:0}
+  ul.checklist li{display:flex;gap:11px;align-items:flex-start;padding:8px 10px;border-radius:9px;
+    transition:.12s;border:1px solid transparent}
+  ul.checklist li:hover{background:var(--panel2);border-color:var(--line)}
+  ul.checklist input{appearance:none;-webkit-appearance:none;width:19px;height:19px;flex:0 0 auto;margin-top:1px;
+    border:2px solid #3a4a7d;border-radius:6px;cursor:pointer;position:relative;transition:.15s}
+  ul.checklist input:checked{background:var(--accent2);border-color:var(--accent2)}
+  ul.checklist input:checked::after{content:"✓";position:absolute;inset:0;display:grid;place-items:center;
+    color:#06231a;font-size:13px;font-weight:800}
+  ul.checklist label{cursor:pointer;font-size:13.5px}
+  ul.checklist li.checked label{color:var(--muted);text-decoration:line-through}
+  .k{font-size:10px;text-transform:uppercase;letter-spacing:.5px;padding:1px 6px;border-radius:5px;
+    margin-left:6px;vertical-align:middle;border:1px solid var(--line)}
+  .k.skill{color:#9fc0ff;background:rgba(91,140,255,.12)}
+  .k.build{color:#8ef0cd;background:rgba(55,217,160,.12)}
+  .k.expert{color:var(--gold);background:rgba(255,206,84,.12)}
+  .foot{color:var(--muted);font-size:12.5px;text-align:center;margin-top:30px;border-top:1px solid var(--line);padding-top:18px}
+  details.deep{margin-top:8px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+  details.deep summary{cursor:pointer;color:var(--accent);font-size:12.5px}
+  details.deep .dc{font-size:12.5px;color:var(--muted);margin-top:8px}
+  .sticky-prog{position:fixed;left:0;right:0;bottom:0;height:5px;background:#0e1730;z-index:50}
+  .sticky-prog i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .3s}
+  @media(max-width:640px){.title h1{font-size:23px}.stats{width:100%}}
+
+  /* ===== Northwind Build Lab (additive) ===== */
+  .lab{margin:40px 0 10px}
+  .lab-h{border-top:1px solid var(--line);padding-top:26px;margin-bottom:6px}
+  .lab-h h2{margin:0 0 6px;font-size:23px}
+  .lab-h p{margin:0;color:var(--muted);font-size:14px;max-width:760px}
+  .stage{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);margin:16px 0;overflow:hidden}
+  .stage-head{display:flex;gap:14px;align-items:center;padding:15px 18px;
+    background:linear-gradient(180deg,rgba(55,217,160,.09),transparent);border-bottom:1px solid var(--line)}
+  .stage-head .sn{width:38px;height:38px;flex:0 0 auto;border-radius:10px;display:grid;place-items:center;
+    font-weight:800;background:var(--panel2);border:1px solid var(--line);color:var(--accent2)}
+  .stage-head h3{margin:0;font-size:16px}
+  .stage-head .svc{color:var(--muted);font-size:12px;margin-top:2px}
+  .stage-body{padding:14px 18px 18px}
+  .stage-body .goal{font-size:13px;color:#dfe7ff;margin:0 0 12px}
+  .stage-body .goal b{color:var(--gold)}
+  ol.steps{margin:0 0 6px;padding-left:20px}
+  ol.steps li{margin:7px 0;font-size:13.5px}
+  ol.steps li code{background:#0e1730;border:1px solid var(--line);border-radius:5px;
+    padding:1px 6px;font-size:12px;color:#9fe6c8}
+  .reslist{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .reslist a{display:inline-flex;align-items:center;gap:6px;background:var(--panel2);
+    border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;
+    color:#bcd0ff;text-decoration:none;transition:.15s}
+  .reslist a:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .reslist a::before{content:"🔗";font-size:11px}
+  .restable{width:100%;border-collapse:collapse;margin-top:10px;font-size:12.5px}
+  .restable th,.restable td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  .restable th{color:var(--muted);text-transform:uppercase;font-size:10.5px;letter-spacing:.5px}
+  .restable td a{color:#bcd0ff}
+  .note{font-size:12px;color:var(--muted);margin-top:10px}
+  .pill{display:inline-block;font-size:10px;text-transform:uppercase;letter-spacing:.5px;
+    padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--accent2);
+    background:rgba(55,217,160,.1);margin-left:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="title">
+      <h1>AI Engineering Mastery Roadmap</h1>
+      <p>An advanced-to-expert path to a job-ready modern AI engineering skillset — anchored on the <b>Northwind Software</b> demand-forecasting pipeline and extended into LLMs, RAG, agents, and LLMOps. Built for ~2–3 months of intensive, hands-on work.</p>
+      <div class="badges">
+        <span class="badge">Expert Depth</span>
+        <span class="badge">AWS ML Pipeline</span>
+        <span class="badge">LLM / RAG / Agents</span>
+        <span class="badge">MLOps &amp; LLMOps</span>
+        <span class="badge">Portfolio-Ready</span>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="ring" id="ring"><span id="ringPct">0%</span></div>
+      <div class="statmeta">
+        <div><b id="doneCount">0</b> / <span id="totalCount">0</span> items done</div>
+        <div id="phaseDone">0 of 12 phases complete</div>
+        <div style="margin-top:6px;font-size:11px">Progress saves automatically in this browser.</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="controls">
+    <button class="btn" onclick="expandAll(true)">Expand all</button>
+    <button class="btn ghost" onclick="expandAll(false)">Collapse all</button>
+    <button class="btn ghost" onclick="resetAll()">Reset progress</button>
+  </div>
+  <div class="legend">
+    <span><span class="dot" style="background:var(--accent)"></span>Roadmap phase</span>
+    <span><span class="k skill">Skill</span> concept to master</span>
+    <span><span class="k build">Build</span> hands-on task</span>
+    <span><span class="k expert">Expert</span> senior-level edge</span>
+    <span><span class="dot" style="background:var(--gold)"></span>Northwind case anchor</span>
+  </div>
+
+  <!-- Visual roadmap track -->
+  <div class="roadmap">
+    <div class="track" id="track"></div>
+  </div>
+
+  <!-- Phase sections rendered here -->
+  <div id="phases"></div>
+
+  <!-- ===== Northwind Build Lab ===== -->
+  <div class="lab">
+    <div class="lab-h">
+      <h2>The Northwind Build Lab — Followable Steps &amp; Datasets</h2>
+      <p>Northwind is a fictional company, so there is no single "official" dataset. Two proven ways to build the exact pipeline for real: <b>(A)</b> generate the synthetic subscription-event data described in the case with Python/Faker, or <b>(B)</b> substitute a public dataset from the same domain — SaaS subscriptions or cloud-infrastructure capacity — reshaped to weekly (events → weekly aggregation → forecast). Each stage below gives the concrete steps and real links. All AWS work fits inside the Free Tier / a few dollars.</p>
+    </div>
+
+    <!-- Stage 0: data -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">D</div>
+        <div><h3>Get the Data <span class="pill">start here</span></h3>
+        <div class="svc">Simulate Northwind's events, or drop in a public forecasting dataset</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> a source of raw, messy, timestamped events (subscriptions, trials, seats) plus marketing/web/calendar context — the inputs to a weekly per-product forecast.</p>
+        <ol class="steps">
+          <li><b>Path A — Generate it (closest to the case):</b> write a Python script with <code>Faker</code> to emit hourly JSON events (<code>new_subscription</code>, <code>trial_started</code>, <code>seat_added</code>, <code>cancellation</code>) for 3 products across ~2 years, plus CSV billing, marketing spend, and a hand-kept product-calendar sheet. Deliberately inject the mess the case describes: mixed field names (<code>plan</code>/<code>plan_tier</code>), duplicate <code>event_id</code>s, mixed timezones, null seat counts.</li>
+          <li><b>Path B — Public substitute (matches the domain):</b> pick a dataset from Northwind's actual world — SaaS subscriptions or infrastructure capacity — and roll it up to weekly. <b>KKBox Churn</b> is the closest: real subscription transactions + daily user-activity logs (map to signups/usage events). <b>Telco Customer Churn</b> is a simpler subscription-tier/billing starter. <b>Web Traffic Forecasting</b> supplies the web-intent/traffic signal. And the <b>Azure Public Dataset</b> (VM CPU/memory traces) is a true cloud-capacity forecasting set — the exact problem Northwind's infrastructure team has.</li>
+          <li>Land whichever you choose exactly as it arrives into your <code>raw/</code> zone — never edit the originals.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://faker.readthedocs.io/">Faker (synthetic events)</a>
+          <a href="https://www.kaggle.com/c/kkbox-churn-prediction-challenge">Kaggle: KKBox Subscriptions</a>
+          <a href="https://www.kaggle.com/datasets/blastchar/telco-customer-churn">Kaggle: Telco Churn</a>
+          <a href="https://www.kaggle.com/c/web-traffic-time-series-forecasting">Kaggle: Web Traffic Forecasting</a>
+          <a href="https://github.com/Azure/AzurePublicDataset">Azure VM Traces (infra capacity)</a>
+          <a href="https://github.com/google/cluster-data">Google Cluster Traces</a>
+          <a href="https://registry.opendata.aws/">AWS Registry of Open Data</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 1 -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">1</div>
+        <div><h3>Stage 1 — Data Acquisition (Amazon S3)</h3>
+        <div class="svc">boto3 · Lambda · date-partitioned data lake</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> all sources landed raw into one partitioned S3 lake, automatically. <span style="color:var(--muted)">→ Maps to Roadmap Phase 1.</span></p>
+        <ol class="steps">
+          <li>Create a Free-Tier AWS account; create bucket <code>northwind-ml</code> (<code>aws s3 mb s3://northwind-ml --region us-east-1</code>).</li>
+          <li>Design keys with date/hour partitions: <code>raw/usage/2026/07/01/14/events.json</code>. Build the <code>raw/ → clean/ → curated/</code> zone layout.</li>
+          <li>Upload with <code>boto3</code> <code>s3.upload_file(...)</code>; verify partitions land correctly.</li>
+          <li>Automate: a scheduled <code>Lambda</code> lands each hour's export; another pulls billing nightly, another calls a web-analytics API each morning.</li>
+          <li>Add a check that alerts on a missing partition (a failed ingestion gap).</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://aws.amazon.com/free/">AWS Free Tier</a>
+          <a href="https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/s3.html">boto3 S3 reference</a>
+          <a href="https://docs.aws.amazon.com/lambda/latest/dg/services-cloudwatchevents.html">Scheduling Lambda (EventBridge)</a>
+          <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-prefixes.html">S3 prefixes &amp; partitioning</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 2 -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">2</div>
+        <div><h3>Stage 2 — ETL &amp; Feature Engineering (AWS Glue)</h3>
+        <div class="svc">Glue Crawler · Data Catalog · PySpark · Athena · Parquet</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> clean, join, aggregate to one row per (product, week) with engineered features, written as partitioned Parquet to <code>curated/</code>. <span style="color:var(--muted)">→ Roadmap Phase 2.</span></p>
+        <ol class="steps">
+          <li>Run a <code>Glue Crawler</code> over <code>raw/usage/</code> to infer schema + partitions into the Data Catalog; confirm with an <code>Athena</code> query.</li>
+          <li>Write a Glue <b>PySpark</b> job: rename fields, <code>dropDuplicates(["event_id"])</code>, convert timestamps to UTC, <code>fillna({"seats":0})</code>.</li>
+          <li>Aggregate to <code>(product_id, week)</code>; left-join marketing spend, web traffic, product-calendar flags.</li>
+          <li>Engineer features: <code>week_of_year</code>, <code>is_holiday_week</code>, <code>is_launch_week</code>, <code>trial_signups_last_week</code>, and a leakage-safe rolling <code>new_subs_4wk_avg</code> via <code>Window.rowsBetween(-4,-1)</code>.</li>
+          <li>Write Parquet partitioned by week to <code>s3://northwind-ml/curated/features/</code>. Unit-test the transforms on a 10-row synthetic input.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://docs.aws.amazon.com/glue/latest/dg/add-crawler.html">Glue Crawlers</a>
+          <a href="https://docs.aws.amazon.com/glue/latest/dg/aws-glue-programming-python.html">Glue PySpark (Python) docs</a>
+          <a href="https://spark.apache.org/docs/latest/api/python/reference/pyspark.sql/window.html">PySpark Window functions</a>
+          <a href="https://docs.aws.amazon.com/athena/latest/ug/what-is.html">Amazon Athena</a>
+          <a href="https://parquet.apache.org/docs/">Apache Parquet</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 3 -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">3</div>
+        <div><h3>Stage 3 — Training, Tuning &amp; Tracking (SageMaker + XGBoost)</h3>
+        <div class="svc">time split · training job · Bayesian HPO · Experiments · Model Registry</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> a validated, versioned model artifact in S3, with an honest test score. <span style="color:var(--muted)">→ Roadmap Phase 3.</span></p>
+        <ol class="steps">
+          <li><b>Chronological</b> split (train earliest / validate next / test most-recent weeks) — never random.</li>
+          <li>Launch a training job with the built-in XGBoost container (<code>image_uris.retrieve("xgboost", region, "1.7-1")</code>); objective <code>reg:squarederror</code>.</li>
+          <li>Run <code>HyperparameterTuner</code> (Bayesian) over <code>max_depth</code>/<code>num_round</code> against <code>validation:rmse</code>; add Spot + checkpointing to cut cost.</li>
+          <li>Log every run to <b>SageMaker Experiments</b> (or MLflow); register the winner in the <b>Model Registry</b> with an approval gate.</li>
+          <li>Evaluate the winner <b>once</b> on the locked test set; run a backtest vs historical weeks for stakeholders.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/xgboost.html">SageMaker XGBoost</a>
+          <a href="https://github.com/aws/amazon-sagemaker-examples/blob/main/introduction_to_amazon_algorithms/xgboost_abalone/xgboost_abalone.ipynb">Example: XGBoost regression notebook</a>
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/automatic-model-tuning.html">Automatic Model Tuning (HPO)</a>
+          <a href="https://sagemaker.readthedocs.io/">SageMaker Python SDK docs</a>
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/experiments.html">SageMaker Experiments</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 4 -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">4</div>
+        <div><h3>Stage 4 — Deployment (SageMaker Endpoints)</h3>
+        <div class="svc">real-time endpoint · autoscaling · blue/green · containers</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> the artifact becomes a live HTTPS endpoint the business can query. <span style="color:var(--muted)">→ Roadmap Phase 4.</span></p>
+        <ol class="steps">
+          <li>Deploy the registered model to a real-time endpoint; POST next week's features, get a predicted subscription count back.</li>
+          <li>Compare real-time vs batch-transform vs async; add an autoscaling policy and right-size the instance.</li>
+          <li>Practise a blue/green (or canary) model swap with zero downtime; measure p95/p99 latency under load.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/deploy-model.html">Deploy models on SageMaker</a>
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/endpoint-auto-scaling.html">Endpoint autoscaling</a>
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/deployment-guardrails.html">Blue/green &amp; canary (deployment guardrails)</a>
+          <a href="https://github.com/aws-samples/amazon-sagemaker-xgboost-regression-model-hosting-on-aws-app-runner">Sample: host inference as an API</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 5 -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">5</div>
+        <div><h3>Stage 5 — Monitoring &amp; the Retraining Loop (Model Monitor)</h3>
+        <div class="svc">data drift · model quality · CloudWatch/SNS · auto-retrain</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> the system watches itself and heals — drift triggers a fresh run from ETL forward. <span style="color:var(--muted)">→ Roadmap Phase 5.</span></p>
+        <ol class="steps">
+          <li>Capture a training-time baseline; enable Model Monitor for data-quality and model-quality drift.</li>
+          <li>Wire CloudWatch alarms → SNS alerts when drift crosses a threshold.</li>
+          <li>Orchestrate weekly retraining (EventBridge → Step Functions or SageMaker Pipelines) with a quality gate before promotion.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/model-monitor.html">SageMaker Model Monitor</a>
+          <a href="https://github.com/aws-samples/amazon-sagemaker-xgboost-regression-model-monitor-and-alerting">Sample: monitor + Lambda/SNS alerting</a>
+          <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/pipelines.html">SageMaker Pipelines</a>
+          <a href="https://docs.aws.amazon.com/step-functions/latest/dg/welcome.html">AWS Step Functions</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Extension: GenAI copilot -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">+</div>
+        <div><h3>Capstone Extension — The Forecast Copilot (RAG + Agent)</h3>
+        <div class="svc">LLM API · embeddings · vector DB · agent · evals</div></div>
+      </div>
+      <div class="stage-body">
+        <p class="goal"><b>Goal:</b> a GenAI layer over the pipeline so each team asks natural-language questions and gets grounded, actioned answers. <span style="color:var(--muted)">→ Roadmap Phases 7–12.</span></p>
+        <ol class="steps">
+          <li>Index the curated features + weekly prediction docs + a product wiki into a vector store; build a RAG service with a reranker and a Ragas eval harness.</li>
+          <li>Wrap it in an agent (tool-calling) that can query the live SageMaker endpoint and draft the weekly digest per team; expose a tool via an MCP server.</li>
+          <li>Add tracing/evals (Langfuse) and guardrails; report quality, cost, and latency.</li>
+        </ol>
+        <div class="reslist">
+          <a href="https://docs.claude.com/">Anthropic / Claude API docs</a>
+          <a href="https://huggingface.co/datasets">Hugging Face Datasets (corpora)</a>
+          <a href="https://github.com/pgvector/pgvector">pgvector (vector store)</a>
+          <a href="https://docs.ragas.io/">Ragas (RAG evals)</a>
+          <a href="https://langfuse.com/docs">Langfuse (LLM observability)</a>
+          <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Resource reference table -->
+    <div class="stage">
+      <div class="stage-head"><div class="sn">≡</div>
+        <div><h3>Quick Reference — Datasets &amp; Core Docs</h3>
+        <div class="svc">everything linked above, in one table</div></div>
+      </div>
+      <div class="stage-body">
+        <table class="restable">
+          <tr><th>Resource</th><th>Use it for</th><th>Link</th></tr>
+          <tr><td>KKBox Subscriptions (Kaggle)</td><td>Real subscription transactions + daily user logs — closest to signups/usage</td><td><a href="https://www.kaggle.com/c/kkbox-churn-prediction-challenge">open</a></td></tr>
+          <tr><td>Telco Customer Churn (Kaggle)</td><td>Simple subscription-tier / billing starter</td><td><a href="https://www.kaggle.com/datasets/blastchar/telco-customer-churn">open</a></td></tr>
+          <tr><td>Web Traffic Forecasting (Kaggle)</td><td>Web-intent / traffic signal for feature joins</td><td><a href="https://www.kaggle.com/c/web-traffic-time-series-forecasting">open</a></td></tr>
+          <tr><td>Azure Public Dataset (VM traces)</td><td>True cloud-capacity forecasting — the infra team's exact problem</td><td><a href="https://github.com/Azure/AzurePublicDataset">open</a></td></tr>
+          <tr><td>Faker</td><td>Generate Northwind-style synthetic events</td><td><a href="https://faker.readthedocs.io/">open</a></td></tr>
+          <tr><td>AWS Registry of Open Data</td><td>Large public datasets already in S3</td><td><a href="https://registry.opendata.aws/">open</a></td></tr>
+          <tr><td>amazon-sagemaker-examples</td><td>Official end-to-end notebooks (train/deploy/monitor)</td><td><a href="https://github.com/aws/amazon-sagemaker-examples">open</a></td></tr>
+          <tr><td>Monitor + alerting sample</td><td>XGBoost regression + Model Monitor + SNS</td><td><a href="https://github.com/aws-samples/amazon-sagemaker-xgboost-regression-model-monitor-and-alerting">open</a></td></tr>
+          <tr><td>boto3 · Glue · SageMaker SDK</td><td>The three APIs the case is written in</td><td><a href="https://boto3.amazonaws.com/v1/documentation/api/latest/index.html">boto3</a> · <a href="https://docs.aws.amazon.com/glue/">Glue</a> · <a href="https://sagemaker.readthedocs.io/">SageMaker</a></td></tr>
+          <tr><td>AWS Free Tier</td><td>Run the whole pipeline for ~$0–few dollars</td><td><a href="https://aws.amazon.com/free/">open</a></td></tr>
+        </table>
+        <p class="note">Tip: keep the synthetic-data generator in your repo — reviewers love that you can reproduce the entire dataset from scratch, and it demonstrates the "raw is sacred / reproducible" principle the case stresses.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    Northwind case study covers Phases 0–5 directly (S3 → Glue → SageMaker → deploy → monitor). Phases 6–11 extend it into the full 2026 AI engineering role. Tick items as you complete them — your CV bullet is the completed build task, not the concept.
+  </div>
+</div>
+<div class="sticky-prog"><i id="stickyBar"></i></div>
+
+<script>
+/* ============ ROADMAP DATA ============ */
+const DATA = [
+ {
+  id:"p0", short:"Foundations & Systems Thinking", tag:"Wk 1",
+  title:"Phase 0 — The Systems Mindset & Problem Framing",
+  sub:"What separates an ML engineer from a notebook hobbyist",
+  anchor:"Northwind Part 0: Amara reframes 'a prediction' as 'a system'. The soul of the role — a repeatable, self-watching pipeline, not a script.",
+  modules:[
+   {h:"Problem framing & ML suitability",obj:"Decide when ML is the right tool and define the target honestly.",items:[
+     {t:"Frame a vague business pain as an ML problem (target, unit of prediction, decision it drives)",k:"skill"},
+     {t:"Judge ML suitability: historical data, numeric/labelable outcome, buried multi-signal",k:"skill"},
+     {t:"Distinguish ML experimentation (notebook) from ML engineering (pipeline)",k:"skill"},
+     {t:"Write a one-page problem brief for a forecasting/scoring problem of your own",k:"build"},
+   ]},
+   {h:"The five stages of every production ML system",obj:"Internalise the map every pipeline fills in.",items:[
+     {t:"Acquisition → Storage/Prep → Training → Deployment → Monitoring: explain what breaks without each",k:"skill"},
+     {t:"Name the four system properties: reproducibility, automation, observability, recoverability",k:"skill"},
+     {t:"Sketch a target architecture diagram for a system you'll build end-to-end",k:"build"},
+     {t:"Articulate the serverless principle: data persists, compute is ephemeral",k:"expert"},
+   ]},
+  ]
+ },
+ {
+  id:"p1", short:"Data Acquisition & the Lake", tag:"Wk 1–2",
+  title:"Phase 1 — Data Acquisition & the S3 Data Lake",
+  sub:"Get scattered data into one controlled, durable store",
+  anchor:"Northwind Ch1: Amara's scavenger hunt maps 5 sources into a 3-zone S3 lake (raw/clean/curated), date-partitioned, ingested automatically by Lambda.",
+  modules:[
+   {h:"Object storage & data-lake design",obj:"Design S3 as a source-of-truth lake.",items:[
+     {t:"S3 vocabulary: bucket, object, key, prefix; keys-are-not-folders",k:"skill"},
+     {t:"Design raw → clean → curated zones and justify each",k:"skill"},
+     {t:"Date/hour partition key design so downstream jobs scan only relevant prefixes",k:"skill"},
+     {t:"'Raw is sacred': never overwrite; always transform into copies",k:"expert"},
+   ]},
+   {h:"Programmatic ingestion",obj:"Automate landing raw data with zero human effort.",items:[
+     {t:"Create a bucket and upload partitioned objects with boto3",k:"build"},
+     {t:"Build a scheduled Lambda that lands hourly/nightly exports into the raw zone",k:"build"},
+     {t:"Add alerting on missing partitions (detect a failed ingestion gap)",k:"expert"},
+     {t:"Ingest from a real API + a CSV export + a JSON event stream into one lake",k:"build"},
+   ]},
+   {h:"Storage/compute separation",obj:"Understand why this makes the modern stack elastic.",items:[
+     {t:"Explain how Glue & SageMaker read the same S3 data without a running server",k:"skill"},
+     {t:"S3 storage classes + lifecycle policies (Glacier for aged raw data)",k:"expert"},
+   ]},
+  ]
+ },
+ {
+  id:"p2", short:"ETL & Feature Engineering", tag:"Wk 2–3",
+  title:"Phase 2 — ETL & Feature Engineering at Scale (Glue / Spark)",
+  sub:"Where models are won and lost — 70–80% of the real work",
+  anchor:"Northwind Ch2–3: A Glue Crawler catalogs schema-on-read; a PySpark ETL job cleans, joins, aggregates to one row per (product, week), engineers 12 features, writes partitioned Parquet.",
+  modules:[
+   {h:"Cataloging & schema-on-read",obj:"Make the lake queryable without moving data.",items:[
+     {t:"Run a Glue Crawler to infer schema + partitions into the Data Catalog",k:"build"},
+     {t:"Schema-on-read vs schema-on-write; why the lake wins for messy event data",k:"skill"},
+     {t:"Query the catalog directly with Athena to validate landing",k:"build"},
+   ]},
+   {h:"Serverless Spark ETL",obj:"Clean and reshape at any scale.",items:[
+     {t:"PySpark: rename fields, dedupe on event_id, UTC-normalise timestamps, fill nulls",k:"build"},
+     {t:"Aggregate events → (entity, week) grain; left-join marketing/web/calendar context",k:"build"},
+     {t:"Window functions for rolling metrics (4-week average) without leakage",k:"expert"},
+     {t:"Write partitioned Parquet to the curated zone; explain columnar cost/speed win",k:"build"},
+     {t:"Scale a Glue job via NumberOfWorkers — same code, more compute",k:"skill"},
+   ]},
+   {h:"Feature engineering as core ML work",obj:"Treat every feature as a documented hypothesis.",items:[
+     {t:"Engineer seasonality, lag, momentum, intent, and event-flag features",k:"skill"},
+     {t:"Prevent data leakage: never use current/future info in a feature",k:"expert"},
+     {t:"Handle schema drift: detect a new field before it silently corrupts predictions",k:"expert"},
+     {t:"Unit-test ETL logic on a 10-row synthetic dataset (dedupe, tz, rolling avg)",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p3", short:"Training, Tuning & Tracking", tag:"Wk 3–4",
+  title:"Phase 3 — Model Training, Tuning & Experiment Tracking",
+  sub:"From clean features to a validated, versioned artifact",
+  anchor:"Northwind Ch4: Time-based split → SageMaker XGBoost training job → Bayesian HPO on validation RMSE → evaluate once on the locked test set (9% error) → artifact in S3.",
+  modules:[
+   {h:"Honest evaluation design",obj:"Split data so the score survives production.",items:[
+     {t:"Chronological train/validation/test split for time-series (never random)",k:"expert"},
+     {t:"Why a random split leaks the future and inflates the score",k:"skill"},
+     {t:"Use the test set exactly once; validation for tuning only",k:"skill"},
+     {t:"Choose the right metric (RMSE/MAE/MAPE) and a backtest for stakeholders",k:"build"},
+   ]},
+   {h:"Managed training & tuning",obj:"Run ephemeral, auto-tuned training jobs.",items:[
+     {t:"Launch a SageMaker training job with the built-in XGBoost container",k:"build"},
+     {t:"Automatic Model Tuning (Bayesian HPO) over hyperparameter ranges",k:"build"},
+     {t:"Spot instances + checkpointing to cut training cost 60–90%",k:"expert"},
+     {t:"When to reach for DeepAR / neural sequence models vs XGBoost",k:"skill"},
+   ]},
+   {h:"Experiment tracking & registry",obj:"Turn tuning from guesswork into auditable engineering.",items:[
+     {t:"Track every run's params + metrics (SageMaker Experiments / MLflow)",k:"build"},
+     {t:"Model lineage: which data + code + params produced which artifact",k:"expert"},
+     {t:"Register a model version with an approval gate before deploy",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p4", short:"Deployment & Serving", tag:"Wk 4–5",
+  title:"Phase 4 — Deployment & Real-Time Serving",
+  sub:"A model in S3 is just a file until the business can query it",
+  anchor:"Northwind Part 5 (preview): SageMaker wraps the artifact in a live HTTPS endpoint. Extend this into the full modern serving toolkit.",
+  modules:[
+   {h:"Endpoint patterns",obj:"Serve predictions the way the workload demands.",items:[
+     {t:"Deploy a real-time SageMaker endpoint from a registered model",k:"build"},
+     {t:"Choose real-time vs batch transform vs async vs serverless inference",k:"skill"},
+     {t:"Autoscaling policies; right-size instances to control the 24/7 cost",k:"expert"},
+     {t:"Blue/green + canary deployments for zero-downtime model swaps",k:"expert"},
+   ]},
+   {h:"Containers & high-performance serving",obj:"Own the serving layer beyond managed defaults.",items:[
+     {t:"Package a model/service in Docker; bring-your-own-container to SageMaker",k:"build"},
+     {t:"Serve with Triton Inference Server; understand batching & GPU utilisation",k:"skill"},
+     {t:"Serve LLMs with vLLM (paged attention, continuous batching)",k:"expert"},
+     {t:"Measure and tune p50/p95/p99 latency and throughput under load",k:"expert"},
+   ]},
+  ]
+ },
+ {
+  id:"p5", short:"Monitoring, Drift & Reliability", tag:"Wk 5",
+  title:"Phase 5 — Monitoring, Drift & the Self-Healing Loop",
+  sub:"Find out before the CEO does",
+  anchor:"Northwind Part 6 (preview): SageMaker Model Monitor watches data drift & model quality; CloudWatch alarms fire; drift triggers automatic retraining from the ETL step forward.",
+  modules:[
+   {h:"Drift detection",obj:"Detect when the world moves away from training data.",items:[
+     {t:"Data-quality monitoring: incoming feature distributions vs training baseline",k:"skill"},
+     {t:"Model-quality monitoring: compare predictions to ground truth as it arrives",k:"skill"},
+     {t:"Configure Model Monitor + CloudWatch alarms + SNS alerting",k:"build"},
+   ]},
+   {h:"Reliability & the retraining loop",obj:"Make the system heal itself.",items:[
+     {t:"Define SLOs, dashboards, and structured logging for every stage",k:"expert"},
+     {t:"Wire drift threshold → automatic retraining pipeline (close the loop)",k:"expert"},
+     {t:"Quality gate: block promotion if test RMSE exceeds threshold",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p6", short:"MLOps, Orchestration & Security", tag:"Wk 6",
+  title:"Phase 6 — MLOps: Orchestration, CI/CD, IaC & Security",
+  sub:"A pipeline that runs reliably for years is a system, not a script",
+  anchor:"Northwind Part 7 (preview): EventBridge + Step Functions vs SageMaker Pipelines vs Airflow (MWAA); IAM least-privilege; cost management; CI/CD for ML.",
+  modules:[
+   {h:"Orchestration",obj:"Chain stages with dependencies, retries, and alerts.",items:[
+     {t:"Schedule + chain jobs with EventBridge → Step Functions (retries, SNS)",k:"build"},
+     {t:"SageMaker Pipelines with lineage + Model Registry approval gates",k:"build"},
+     {t:"Airflow / MWAA DAGs for multi-pipeline shared infrastructure",k:"skill"},
+   ]},
+   {h:"Infrastructure as code & CI/CD",obj:"Make the whole platform reproducible.",items:[
+     {t:"Provision the pipeline with Terraform or AWS CDK",k:"build"},
+     {t:"CI/CD for ML: test → build container → deploy on git push (GitHub Actions)",k:"build"},
+     {t:"Kubernetes fundamentals for portable model serving (EKS)",k:"skill"},
+   ]},
+   {h:"Security & cost",obj:"Structural decisions, not afterthoughts.",items:[
+     {t:"IAM roles & least-privilege scoping per service (contain blast radius)",k:"expert"},
+     {t:"Cost model per service; spot, right-sizing, lifecycle, Parquet, HPO limits",k:"expert"},
+   ]},
+  ]
+ },
+ {
+  id:"p7", short:"LLM Foundations & Prompting", tag:"Wk 6–7",
+  title:"Phase 7 — LLM Foundations & Production Prompting",
+  sub:"The layer that makes 'AI engineer' the #1 fastest-growing role",
+  anchor:"Extension beyond Northwind: the same engineering discipline (systems, evals, monitoring) now applied to generative models.",
+  modules:[
+   {h:"How LLMs work (enough to engineer them)",obj:"Build accurate mental models.",items:[
+     {t:"Transformers, tokenization, context windows, temperature/top-p, sampling",k:"skill"},
+     {t:"Cost & latency mechanics: tokens in/out, streaming, context caching",k:"skill"},
+     {t:"Model selection across providers (Anthropic, OpenAI, Bedrock, open models)",k:"skill"},
+   ]},
+   {h:"Prompting as a software contract",obj:"Treat prompts as versioned, testable code.",items:[
+     {t:"Structured system prompts, few-shot, role/format contracts",k:"skill"},
+     {t:"Structured outputs: JSON schema / tool-call formatting, validation & retries",k:"build"},
+     {t:"Prompt versioning + regression tests (a prompt change is a code change)",k:"expert"},
+     {t:"Call an LLM API from a service with streaming, retries, and cost logging",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p8", short:"RAG Systems", tag:"Wk 7–8",
+  title:"Phase 8 — Retrieval-Augmented Generation (RAG)",
+  sub:"Still the most-deployed LLM pattern in production",
+  anchor:"Extension: put Northwind's forecasts + docs behind a retrieval layer so stakeholders can ask questions in natural language.",
+  modules:[
+   {h:"Retrieval pipeline",obj:"Build a production-grade (not toy) RAG stack.",items:[
+     {t:"Embeddings: choose a model (text-embedding-3-large, bge, Cohere) & dims",k:"skill"},
+     {t:"Chunking done right: semantic/hierarchical, not naive fixed-size",k:"expert"},
+     {t:"Vector store: pgvector / Qdrant / Weaviate / Pinecone tradeoffs",k:"build"},
+     {t:"Hybrid search (dense + BM25) + a reranker for the top results",k:"expert"},
+   ]},
+   {h:"Generation & evaluation",obj:"Measure quality — the #1 reason RAG fails is skipping evals.",items:[
+     {t:"Grounded generation with citations; handle 'I don't know'",k:"build"},
+     {t:"RAG eval harness: Ragas / DeepEval / TruLens (faithfulness, relevance)",k:"expert"},
+     {t:"Caching + cost control for high-QPS retrieval",k:"skill"},
+     {t:"Build an end-to-end RAG service over your own document corpus",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p9", short:"Agents, Tools & MCP", tag:"Wk 8–9",
+  title:"Phase 9 — Agents, Tool Use & the Model Context Protocol",
+  sub:"The fastest-growing 2026 specialization",
+  anchor:"Extension: an agent that queries the SageMaker endpoint, pulls curated features, and drafts the weekly forecast digest for each team.",
+  modules:[
+   {h:"Tool use & orchestration",obj:"Give models reliable access to systems.",items:[
+     {t:"Function/tool calling: schemas, execution loop, error handling",k:"build"},
+     {t:"Orchestrate multi-step agents with LangGraph or CrewAI",k:"build"},
+     {t:"Agent memory, planning, and reflection patterns",k:"skill"},
+     {t:"Multi-agent designs and when NOT to use them (complexity cost)",k:"expert"},
+   ]},
+   {h:"MCP & safety",obj:"Connect agents to tools the enterprise-standard way.",items:[
+     {t:"Build an MCP server exposing a tool/data source to any agent",k:"expert"},
+     {t:"Guardrails: input/output validation, permissioning, sandboxing tool calls",k:"expert"},
+     {t:"Ship an agent that takes a real multi-step action safely",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p10", short:"Fine-tuning & Adaptation", tag:"Wk 9–10",
+  title:"Phase 10 — Fine-tuning & Model Adaptation",
+  sub:"Try RAG + prompting first — but know how to fine-tune when it's not enough",
+  anchor:"Extension: distil a smaller, cheaper model for a narrow Northwind classification/routing task where RAG is overkill.",
+  modules:[
+   {h:"When and how",obj:"Put volatile knowledge in retrieval; bake stable behaviour in.",items:[
+     {t:"RAG vs fine-tuning decision framework (hybrid is the 2026 default)",k:"expert"},
+     {t:"PEFT: LoRA / QLoRA (4-bit base + adapters) as the cost-effective default",k:"build"},
+     {t:"Preference tuning: DPO / RLHF for behaviour alignment",k:"skill"},
+     {t:"Distillation to a smaller, cheaper, faster model for a narrow task",k:"expert"},
+   ]},
+   {h:"Data & evaluation discipline",obj:"Data quality beats data quantity.",items:[
+     {t:"Curate a high-quality instruction dataset (1k curated > 100k noisy)",k:"build"},
+     {t:"Build the eval harness BEFORE training; benchmark before/after",k:"expert"},
+     {t:"Fine-tune a model with LoRA/QLoRA and prove it beats the base on your eval",k:"build"},
+   ]},
+  ]
+ },
+ {
+  id:"p11", short:"LLMOps, Evals & Safety", tag:"Wk 10–11",
+  title:"Phase 11 — LLMOps: Evaluation, Observability & Safety",
+  sub:"Eval literacy is the single biggest signal of real LLM experience",
+  anchor:"Extension: apply Northwind's monitoring discipline to generative systems — trace, evaluate, and guard every LLM call in production.",
+  modules:[
+   {h:"Evaluation & observability",obj:"If you can't measure it, you can't ship it.",items:[
+     {t:"Design LLM evals: golden datasets, LLM-as-judge, human review, rubrics",k:"expert"},
+     {t:"Tracing & observability with LangSmith / Langfuse (spans, cost, latency)",k:"build"},
+     {t:"Regression-test prompts & chains in CI before deploy",k:"expert"},
+     {t:"Track quality, cost, and latency dashboards for a live LLM feature",k:"build"},
+   ]},
+   {h:"Safety, reliability & optimization",obj:"Make GenAI safe and affordable at scale.",items:[
+     {t:"Red-teaming, jailbreak resistance, PII handling, content guardrails",k:"expert"},
+     {t:"Hallucination mitigation: grounding, verification, confidence signals",k:"skill"},
+     {t:"Cost/latency optimization: routing, caching, smaller models, batching",k:"expert"},
+   ]},
+  ]
+ },
+ {
+  id:"p12", short:"Capstone & Job Readiness", tag:"Wk 11–12",
+  title:"Phase 12 — Capstone, Portfolio & Interview Readiness",
+  sub:"Extend Northwind into a full modern AI product",
+  anchor:"Capstone: the classic Northwind forecasting pipeline PLUS a GenAI 'forecast copilot' — a RAG+agent layer that lets each team ask the system questions and get grounded, actioned answers.",
+  modules:[
+   {h:"Capstone build",obj:"One end-to-end system that proves every skill.",items:[
+     {t:"Ship the full pipeline: ingest → ETL → train → deploy → monitor → retrain",k:"build"},
+     {t:"Add a RAG + agent 'forecast copilot' over the curated data & predictions",k:"build"},
+     {t:"Instrument everything: experiment tracking, evals, dashboards, cost report",k:"build"},
+     {t:"Infrastructure-as-code + CI/CD so a reviewer can reproduce it",k:"expert"},
+   ]},
+   {h:"Portfolio & interviews",obj:"Convert skills into offers.",items:[
+     {t:"Write it up: architecture diagram, README, design decisions & tradeoffs",k:"build"},
+     {t:"Practice ML system design interviews (design a pipeline / RAG / agent live)",k:"expert"},
+     {t:"Prepare coding + LLM-eval + MLOps behavioural stories from the capstone",k:"skill"},
+     {t:"Publish the repo/blog; CV bullets map 1:1 to completed build tasks",k:"build"},
+   ]},
+  ]
+ },
+];
+
+/* ============ RENDER + STATE ============ */
+const KEY="ai-eng-roadmap-v1";
+let state = load();
+function load(){ try{return JSON.parse(localStorage.getItem(KEY))||{}}catch(e){return {}} }
+function save(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+
+let allIds=[];
+DATA.forEach(p=>p.modules.forEach((m,mi)=>m.items.forEach((it,ii)=>{ it._id=`${p.id}-${mi}-${ii}`; allIds.push(it._id);})));
+
+const phasesEl=document.getElementById("phases");
+const trackEl=document.getElementById("track");
+
+function phaseStats(p){
+  let ids=[]; p.modules.forEach((m,mi)=>m.items.forEach((it)=>ids.push(it._id)));
+  let done=ids.filter(id=>state[id]).length;
+  return {done,total:ids.length,pct: ids.length? Math.round(done/ids.length*100):0, ids};
+}
+
+function render(){
+  // track nodes
+  trackEl.innerHTML=DATA.map(p=>{
+    const s=phaseStats(p);
+    return `<div class="node ${s.pct===100?'done':''}" onclick="openPhase('${p.id}')">
+      <div class="ph">${p.short}</div>
+      <div class="tag">${p.tag}</div>
+      <h4>${p.title.split('—')[0].trim()}</h4>
+      <div class="mini"><i style="width:${s.pct}%"></i></div>
+      <div class="pct">${s.done}/${s.total} · ${s.pct}%</div>
+    </div>`;
+  }).join("");
+
+  // phase sections
+  phasesEl.innerHTML=DATA.map(p=>{
+    const s=phaseStats(p);
+    const mods=p.modules.map((m,mi)=>{
+      const items=m.items.map((it)=>{
+        const on=!!state[it._id];
+        return `<li class="${on?'checked':''}">
+          <input type="checkbox" ${on?'checked':''} onchange="toggle('${it._id}')" id="cb-${it._id}">
+          <label for="cb-${it._id}">${it.t}<span class="k ${it.k}">${it.k}</span></label>
+        </li>`;
+      }).join("");
+      return `<div class="modblock">
+        <h5>${m.h}</h5>
+        <p class="obj">${m.obj}</p>
+        <ul class="checklist">${items}</ul>
+      </div>`;
+    }).join("");
+    return `<section class="phase" id="${p.id}">
+      <div class="phead" onclick="togglePhase('${p.id}')">
+        <div class="num">${p.id.replace('p','')}</div>
+        <div>
+          <h3>${p.title}</h3>
+          <div class="sub">${p.sub}</div>
+        </div>
+        <div class="right">
+          <div style="font-size:12px;color:var(--muted)"><span data-done="${p.id}">${s.done}</span>/${s.total} · <span data-pct="${p.id}">${s.pct}</span>%</div>
+          <div class="pbar"><i data-bar="${p.id}" style="width:${s.pct}%"></i></div>
+        </div>
+        <div class="caret">›</div>
+      </div>
+      <div class="pbody">
+        <div class="anchor"><b>Case anchor:</b> ${p.anchor}</div>
+        ${mods}
+      </div>
+    </section>`;
+  }).join("");
+  updateOverall();
+}
+
+function toggle(id){ state[id]=!state[id]; save(); refreshCounts(); }
+function refreshCounts(){
+  // update li styles
+  allIds.forEach(id=>{
+    const cb=document.getElementById("cb-"+id); if(!cb)return;
+    cb.checked=!!state[id];
+    cb.closest("li").classList.toggle("checked",!!state[id]);
+  });
+  DATA.forEach(p=>{
+    const s=phaseStats(p);
+    const d=document.querySelector(`[data-done="${p.id}"]`); if(d)d.textContent=s.done;
+    const pc=document.querySelector(`[data-pct="${p.id}"]`); if(pc)pc.textContent=s.pct;
+    const b=document.querySelector(`[data-bar="${p.id}"]`); if(b)b.style.width=s.pct+"%";
+  });
+  // track
+  trackEl.querySelectorAll(".node").forEach((n,i)=>{
+    const s=phaseStats(DATA[i]);
+    n.classList.toggle("done",s.pct===100);
+    n.querySelector(".mini i").style.width=s.pct+"%";
+    n.querySelector(".pct").textContent=`${s.done}/${s.total} · ${s.pct}%`;
+  });
+  updateOverall();
+}
+function updateOverall(){
+  const done=allIds.filter(id=>state[id]).length, total=allIds.length;
+  const pct= total? Math.round(done/total*100):0;
+  document.getElementById("ring").style.setProperty("--p",pct);
+  document.getElementById("ringPct").textContent=pct+"%";
+  document.getElementById("doneCount").textContent=done;
+  document.getElementById("totalCount").textContent=total;
+  const phasesDone=DATA.filter(p=>phaseStats(p).pct===100).length;
+  document.getElementById("phaseDone").textContent=`${phasesDone} of ${DATA.length} phases complete`;
+  document.getElementById("stickyBar").style.width=pct+"%";
+}
+function togglePhase(id){ document.getElementById(id).classList.toggle("open"); }
+function openPhase(id){
+  const el=document.getElementById(id); el.classList.add("open");
+  el.scrollIntoView({behavior:"smooth",block:"start"});
+}
+function expandAll(v){ DATA.forEach(p=>document.getElementById(p.id).classList.toggle("open",v)); }
+function resetAll(){ if(confirm("Reset all progress?")){ state={}; save(); refreshCounts(); } }
+
+render();
+</script>
+</body>
+</html>
