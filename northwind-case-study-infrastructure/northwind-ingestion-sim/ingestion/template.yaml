@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Northwind case-study ingestion API (S3 raw event landing)
+
+Parameters:
+  DataBucketName:
+    Type: String
+    Default: northwind-case-study-ml-ai-engineering
+  RawEventsPrefix:
+    Type: String
+    Default: raw/events
+
+Resources:
+  IngestionApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - content-type
+        MaxAge: 600
+
+  IngestEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.lambda_handler
+      Runtime: python3.13
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          BUCKET_NAME: !Ref DataBucketName
+          RAW_PREFIX: !Ref RawEventsPrefix
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub "arn:aws:s3:::${DataBucketName}/${RawEventsPrefix}/*"
+      Events:
+        PostEvents:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref IngestionApi
+            Path: /events
+            Method: post
+
+Outputs:
+  ApiEndpoint:
+    Description: Full URL for POST /events
+    Value: !Sub "https://${IngestionApi}.execute-api.${AWS::Region}.amazonaws.com/events"
+  FunctionName:
+    Value: !Ref IngestEventFunction

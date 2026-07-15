@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Northwind Event Simulator</title>
+<style>
+  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 900px; margin: 30px auto; padding: 0 16px; color: #1a1a2e; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  p.sub { color: #666; margin-top: 0; font-size: 13.5px; }
+  .banner { background: #ffe3e3; border: 1px solid #ff6b6b; color: #8a1f1f; padding: 10px 14px; border-radius: 8px; margin: 12px 0; font-size: 13.5px; display: none; }
+  .controls { display: flex; gap: 10px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+  .controls label { font-size: 13.5px; }
+  .controls input[type="number"] { width: 70px; padding: 5px 7px; }
+  button { padding: 8px 16px; border-radius: 8px; border: 1px solid #ccc; background: #f4f4f8; cursor: pointer; font-size: 13.5px; }
+  button:hover:not(:disabled) { background: #e8e8f2; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .counters { display: flex; gap: 18px; margin: 14px 0; font-size: 13px; }
+  .counters div b { display: block; font-size: 19px; }
+  #log { background: #0e1730; color: #cdd9ff; font-family: Consolas, monospace; font-size: 12px; padding: 12px; border-radius: 8px; height: 340px; overflow-y: auto; white-space: pre-wrap; }
+  #log .err { color: #ff8080; }
+  #log .dup { color: #ffce54; }
+</style>
+</head>
+<body>
+  <h1>Northwind Event Simulator</h1>
+  <p class="sub">Simulates fake SaaS users interacting with Northwind's products, POSTing raw, deliberately messy events to the ingestion API.</p>
+
+  <div id="banner" class="banner">
+    config.js still has the placeholder API_URL. Deploy the ingestion stack (see ingestion/template.yaml) and paste the
+    <code>ApiEndpoint</code> stack output into simulator/config.js before starting.
+  </div>
+
+  <div class="controls">
+    <label>Virtual users: <input type="number" id="sessionCount" value="10" min="1" max="200" /></label>
+    <button id="startBtn">Start Simulation</button>
+    <button id="stopBtn" disabled>Stop</button>
+  </div>
+
+  <div class="counters">
+    <div>Sent<b id="cSent">0</b></div>
+    <div>Errors<b id="cErr">0</b></div>
+    <div>Duplicates injected<b id="cDup">0</b></div>
+    <div>Active sessions<b id="cActive">0</b></div>
+  </div>
+
+  <div id="log"></div>
+
+  <script src="config.js"></script>
+  <script>
+  const API_URL = window.NORTHWIND_CONFIG.API_URL;
+  const IS_CONFIGURED = API_URL && API_URL !== "REPLACE_ME_AFTER_DEPLOY";
+
+  const PRODUCTS = [
+    { id: "prod_orbit", name: "Orbit CRM" },
+    { id: "prod_ledger", name: "Ledger Books" },
+    { id: "prod_pulse", name: "Pulse Analytics" },
+  ];
+  const PLAN_TIERS = ["starter", "professional", "enterprise"];
+  const CANCEL_REASONS = ["too_expensive", "missing_features", "switched_competitor", "no_reason_given"];
+  const TZ_OFFSETS = ["+02:00", "-05:00", "+09:00", "-08:00"];
+
+  const banner = document.getElementById("banner");
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const sessionCountInput = document.getElementById("sessionCount");
+  const logEl = document.getElementById("log");
+  const cSent = document.getElementById("cSent");
+  const cErr = document.getElementById("cErr");
+  const cDup = document.getElementById("cDup");
+  const cActive = document.getElementById("cActive");
+
+  if (!IS_CONFIGURED) {
+    banner.style.display = "block";
+    startBtn.disabled = true;
+  }
+
+  let stopped = true;
+  let counters = { sent: 0, err: 0, dup: 0, active: 0 };
+
+  function renderCounters() {
+    cSent.textContent = counters.sent;
+    cErr.textContent = counters.err;
+    cDup.textContent = counters.dup;
+    cActive.textContent = counters.active;
+  }
+
+  function log(msg, cls) {
+    const line = document.createElement("div");
+    if (cls) line.className = cls;
+    const t = new Date().toLocaleTimeString();
+    line.textContent = `[${t}] ${msg}`;
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Exponential inter-arrival delay (Poisson-process-ish), clamped so a demo
+  // run finishes in seconds/minutes rather than the real "weekly" cadence.
+  function poissonDelay(meanMs) {
+    const d = -Math.log(1 - Math.random()) * meanMs;
+    return Math.min(Math.max(d, 300), meanMs * 4);
+  }
+
+  function pick(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function randomEventId() {
+    return "evt_" + Math.random().toString(16).slice(2, 8) + Math.random().toString(16).slice(2, 8);
+  }
+
+  function formatTimestamp(date) {
+    const r = Math.random();
+    const pad = (n) => String(n).padStart(2, "0");
+    const y = date.getUTCFullYear();
+    const mo = pad(date.getUTCMonth() + 1);
+    const d = pad(date.getUTCDate());
+    const h = pad(date.getUTCHours());
+    const mi = pad(date.getUTCMinutes());
+    const s = pad(date.getUTCSeconds());
+    if (r < 0.40) {
+      // Z-suffixed UTC
+      return `${y}-${mo}-${d}T${h}:${mi}:${s}Z`;
+    } else if (r < 0.65) {
+      // explicit UTC offset
+      return `${y}-${mo}-${d}T${h}:${mi}:${s}+00:00`;
+    } else if (r < 0.85) {
+      // other real offset
+      return `${y}-${mo}-${d}T${h}:${mi}:${s}${pick(TZ_OFFSETS)}`;
+    } else {
+      // naive, no timezone
+      return `${y}-${mo}-${d} ${h}:${mi}:${s}`;
+    }
+  }
+
+  // Applies the deliberate "mess" the case study calls for, in place, and
+  // returns the transformed payload. Rates are fixed/documented, not tunable
+  // via UI, so simulation runs stay reproducible/explainable.
+  function injectMess(payload) {
+    if ("plan_tier" in payload && Math.random() < 0.15) {
+      payload.plan = payload.plan_tier;
+      delete payload.plan_tier;
+    }
+    if ("seats" in payload && Math.random() < 0.10) {
+      if (Math.random() < 0.5) {
+        payload.seats = null;
+      } else {
+        delete payload.seats;
+      }
+    }
+    return payload;
+  }
+
+  async function sendEvent(payload) {
+    counters.sent++;
+    renderCounters();
+    try {
+      const res = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        counters.err++;
+        renderCounters();
+        log(`ERROR ${res.status} ${payload.event_type} ${payload.event_id} - ${JSON.stringify(body)}`, "err");
+      } else {
+        log(`OK ${res.status} ${payload.event_type} ${payload.event_id} -> ${body.key || ""}`);
+      }
+    } catch (e) {
+      counters.err++;
+      renderCounters();
+      log(`NETWORK ERROR ${payload.event_type} ${payload.event_id} - ${e}`, "err");
+    }
+
+    // 5% chance: resend the exact same payload (same event_id) after a random
+    // delay, simulating a retried client request. Duplicates are preserved
+    // downstream (see Lambda), not deduped at ingestion.
+    if (Math.random() < 0.05) {
+      counters.dup++;
+      renderCounters();
+      const delay = 200 + Math.random() * 1800;
+      setTimeout(async () => {
+        try {
+          const res = await fetch(API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const body = await res.json().catch(() => ({}));
+          log(`DUP ${res.status} ${payload.event_type} ${payload.event_id} -> ${body.key || ""}`, "dup");
+        } catch (e) {
+          log(`DUP NETWORK ERROR ${payload.event_type} ${payload.event_id} - ${e}`, "err");
+        }
+      }, delay);
+    }
+  }
+
+  function buildEvent(eventType, sessionId, customerId, productId, extra) {
+    const payload = Object.assign(
+      {
+        event_id: randomEventId(),
+        event_type: eventType,
+        customer_id: customerId,
+        product_id: productId,
+        timestamp: formatTimestamp(new Date()),
+        session_id: sessionId,
+      },
+      extra
+    );
+    return injectMess(payload);
+  }
+
+  async function runSession(index) {
+    counters.active++;
+    renderCounters();
+
+    // Stagger session start so requests don't fire simultaneously.
+    await sleep(Math.random() * 2000);
+    if (stopped) { counters.active--; renderCounters(); return; }
+
+    const sessionId = "sess_" + Math.random().toString(16).slice(2, 8);
+    const customerId = "cust_" + (1000 + index) + "_" + Math.random().toString(16).slice(2, 6);
+    const product = pick(PRODUCTS);
+    const planTier = pick(PLAN_TIERS);
+
+    await sendEvent(buildEvent("trial_started", sessionId, customerId, product.id, { plan_tier: planTier }));
+
+    await sleep(poissonDelay(6000));
+    if (stopped) { counters.active--; renderCounters(); return; }
+
+    if (Math.random() < 0.70) {
+      const seats = 1 + Math.floor(Math.random() * 10);
+      await sendEvent(buildEvent("new_subscription", sessionId, customerId, product.id, { plan_tier: planTier, seats }));
+
+      let seatEvents = 0;
+      while (seatEvents < 3 && Math.random() < 0.5) {
+        await sleep(poissonDelay(4000));
+        if (stopped) { counters.active--; renderCounters(); return; }
+        const addedSeats = 1 + Math.floor(Math.random() * 5);
+        await sendEvent(buildEvent("seat_added", sessionId, customerId, product.id, { seats: addedSeats }));
+        seatEvents++;
+      }
+
+      await sleep(poissonDelay(8000));
+      if (stopped) { counters.active--; renderCounters(); return; }
+
+      if (Math.random() < 0.20) {
+        await sendEvent(buildEvent("cancellation", sessionId, customerId, product.id, { reason: pick(CANCEL_REASONS) }));
+      }
+    }
+
+    counters.active--;
+    renderCounters();
+  }
+
+  async function startSimulation() {
+    stopped = false;
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    sessionCountInput.disabled = true;
+
+    const n = Math.max(1, Math.min(200, parseInt(sessionCountInput.value, 10) || 10));
+    log(`Starting simulation with ${n} virtual users...`);
+
+    const sessions = [];
+    for (let i = 0; i < n; i++) {
+      sessions.push(runSession(i));
+    }
+    await Promise.all(sessions);
+
+    log("Simulation finished (all sessions completed).");
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    sessionCountInput.disabled = false;
+  }
+
+  startBtn.addEventListener("click", () => {
+    if (!IS_CONFIGURED) return;
+    startSimulation();
+  });
+
+  stopBtn.addEventListener("click", () => {
+    stopped = true;
+    log("Stop requested — in-flight sessions will halt at their next wait.");
+    stopBtn.disabled = true;
+  });
+  </script>
+</body>
+</html>

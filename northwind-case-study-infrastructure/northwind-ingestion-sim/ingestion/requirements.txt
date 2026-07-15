@@ -1,0 +1,1 @@
+# boto3 ships in the AWS Lambda python3.13 managed runtime; no third-party deps needed.

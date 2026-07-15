@@ -1,0 +1,17 @@
+# AWS SAM build artifacts
+.aws-sam/
+packaged.yaml
+samconfig.toml
+
+# Live/local config containing real endpoint URLs (see config.example.js)
+northwind-case-study-infrastructure/northwind-ingestion-sim/simulator/config.js
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
