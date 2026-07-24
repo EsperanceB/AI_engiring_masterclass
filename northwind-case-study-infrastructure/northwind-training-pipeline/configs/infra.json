@@ -1,0 +1,18 @@
+{
+  "track": "infra",
+  "curated_s3_path": "s3://northwind-case-study-ml-ai-engineering/curated/features/infra_capacity_week/",
+  "entity_id_column": "service_id",
+  "target_column": "avg_cpu_pct",
+  "feature_columns": [
+    "week_of_year",
+    "lag_1_avg_cpu_pct",
+    "lag_1_avg_mem_pct",
+    "rolling_4wk_avg_cpu_pct",
+    "capacity_units_provisioned"
+  ],
+  "leakage_lag_column": "lag_1_avg_cpu_pct",
+  "naive_baseline_column": "lag_1_avg_cpu_pct",
+  "model_package_group_name": "northwind-capacity-forecast",
+  "training_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/training/infra/",
+  "model_artifacts_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/models/infra/"
+}

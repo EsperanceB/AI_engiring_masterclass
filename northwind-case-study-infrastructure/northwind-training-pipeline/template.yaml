@@ -1,0 +1,112 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Northwind case-study Stage 3 - durable SageMaker resources shared by the
+  business (new_subscriptions) and infra-capacity (avg_cpu_pct) forecasting
+  tracks. Training/tuning/registration itself is scripted (boto3/sagemaker
+  SDK), not declared here - only the IAM role and Model Package Groups are
+  persistent infrastructure.
+
+Parameters:
+  DataBucketName:
+    Type: String
+    Default: northwind-case-study-ml-ai-engineering
+  TrainingDataPrefix:
+    Type: String
+    Default: training
+  ModelArtifactsPrefix:
+    Type: String
+    Default: models
+  XgboostEcrAccountId:
+    Type: String
+    Default: "764974769150"
+    Description: AWS-owned account hosting the built-in XGBoost algorithm image in eu-west-2.
+
+Resources:
+  NorthwindSageMakerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: northwind-sagemaker-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: northwind-sagemaker-scoped-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListDataBucketScoped
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - "curated/features*"
+                      - !Sub "${TrainingDataPrefix}/*"
+                      - !Sub "${ModelArtifactsPrefix}/*"
+              - Sid: ReadCuratedFeatures
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub "arn:aws:s3:::${DataBucketName}/curated/features/product_week/*"
+                  - !Sub "arn:aws:s3:::${DataBucketName}/curated/features/infra_capacity_week/*"
+              - Sid: ReadWriteTrainingData
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}/${TrainingDataPrefix}/*"
+              - Sid: ReadWriteModelArtifacts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}/${ModelArtifactsPrefix}/*"
+              - Sid: SageMakerLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/*"
+              - Sid: EcrAuthToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                # No resource-level scoping exists for this action - a
+                # necessary exception, not a violation of the no-bare-
+                # wildcard convention used elsewhere (which is about
+                # data-plane resources like S3 objects).
+                Resource: "*"
+              - Sid: EcrPullXgboostImage
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:${XgboostEcrAccountId}:repository/sagemaker-xgboost"
+
+  SubscriptionsForecastModelPackageGroup:
+    Type: AWS::SageMaker::ModelPackageGroup
+    Properties:
+      ModelPackageGroupName: northwind-subscriptions-forecast
+      ModelPackageGroupDescription: >-
+        Business track - forecasts new_subscriptions per (product_id, week).
+
+  CapacityForecastModelPackageGroup:
+    Type: AWS::SageMaker::ModelPackageGroup
+    Properties:
+      ModelPackageGroupName: northwind-capacity-forecast
+      ModelPackageGroupDescription: >-
+        Infra-capacity track - forecasts weekly avg CPU utilization per service.
+
+Outputs:
+  SageMakerExecutionRoleArn:
+    Value: !GetAtt NorthwindSageMakerExecutionRole.Arn
+  SubscriptionsForecastModelPackageGroupName:
+    Value: !Ref SubscriptionsForecastModelPackageGroup
+  CapacityForecastModelPackageGroupName:
+    Value: !Ref CapacityForecastModelPackageGroup

@@ -1,0 +1,341 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Northwind case-study Stage 2 - Glue ETL pipeline cleaning/aggregating
+  raw/events into curated/features/product_week. Standalone project;
+  does not touch the unrelated churndb/churn-crawler/churn-job resources.
+
+Parameters:
+  DataBucketName:
+    Type: String
+    Default: northwind-case-study-ml-ai-engineering
+  RawEventsPrefix:
+    Type: String
+    Default: raw/events
+  CuratedFeaturesPrefix:
+    Type: String
+    Default: curated/features/product_week
+  GlueAssetsBucketName:
+    Type: String
+    Default: aws-glue-assets-772678113368-eu-west-2
+  GlueScriptKey:
+    Type: String
+    Default: scripts/product_week_etl.py
+  GlueDatabaseName:
+    Type: String
+    Default: northwind_events
+  DailyScheduleCron:
+    Type: String
+    Default: "cron(0 3 * * ? *)"
+    Description: Runs at 03:00 UTC daily - after a full day of hourly ingestion has landed.
+  InfraMetricsPrefix:
+    Type: String
+    Default: raw/infra_metrics
+  CuratedInfraCapacityPrefix:
+    Type: String
+    Default: curated/features/infra_capacity_week
+  InfraGlueScriptKey:
+    Type: String
+    Default: scripts/infra_capacity_week_etl.py
+
+Resources:
+
+  # -------------------------------------------------------------------
+  # Catalog database
+  # -------------------------------------------------------------------
+  NorthwindEventsDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Ref GlueDatabaseName
+        Description: Northwind Stage 2 - raw event tables + curated product_week features.
+
+  # -------------------------------------------------------------------
+  # IAM - dedicated role, NOT the unrelated existing GlueRole
+  # -------------------------------------------------------------------
+  NorthwindGlueEtlRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: northwind-glue-etl-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: northwind-glue-etl-scoped-s3
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListDataBucketScoped
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - !Sub "${RawEventsPrefix}/*"
+                      - !Sub "${CuratedFeaturesPrefix}/*"
+                      - "curated/features*"
+                      - !Sub "${InfraMetricsPrefix}/*"
+              - Sid: ReadRawEvents
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}/${RawEventsPrefix}/*"
+              - Sid: ReadRawInfraMetrics
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}/${InfraMetricsPrefix}/*"
+              - Sid: ReadWriteCuratedFeatures
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                # Wildcard right after "features" (not just
+                # "features/product_week/*") deliberately - Spark's S3
+                # output committer writes a Hadoop-style directory marker
+                # object at the parent level (curated/features_$folder$),
+                # one level above CuratedFeaturesPrefix. Confirmed via a
+                # real AccessDenied failure with the narrower scope.
+                Resource: !Sub "arn:aws:s3:::${DataBucketName}/curated/features*"
+              - Sid: ListGlueAssetsScoped
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${GlueAssetsBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - "scripts/*"
+                      - "temporary/*"
+                      - "sparkHistoryLogs/*"
+              - Sid: ReadGlueScripts
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${GlueAssetsBucketName}/scripts/*"
+              - Sid: ReadWriteGlueTemp
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub "arn:aws:s3:::${GlueAssetsBucketName}/temporary/*"
+              - Sid: WriteSparkHistoryLogs
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${GlueAssetsBucketName}/sparkHistoryLogs/*"
+
+  # -------------------------------------------------------------------
+  # Crawler 1: raw/events -> 4 tables
+  # -------------------------------------------------------------------
+  RawEventsCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: northwind-raw-events-crawler
+      Role: !GetAtt NorthwindGlueEtlRole.Arn
+      DatabaseName: !Ref NorthwindEventsDatabase
+      TablePrefix: raw_
+      Targets:
+        S3Targets:
+          - Path: !Sub "s3://${DataBucketName}/${RawEventsPrefix}/"
+      # Default crawler heuristic merges all 4 event-type folders into one
+      # unified table `raw_events` (event_type becomes a real column, plus
+      # partition_0..partition_4 from event_type/yyyy/mm/dd/hh) rather than
+      # 4 separate tables. Kept as-is deliberately: the ETL script reads
+      # this single table and filters by event_type, which is simpler than
+      # forcing a 4-table split.
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+
+  # -------------------------------------------------------------------
+  # Crawler 2: curated/features/product_week -> 1 table, Hive-style
+  # product_id=... partitions inferred natively, no Configuration needed
+  # -------------------------------------------------------------------
+  CuratedFeaturesCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: northwind-curated-features-crawler
+      Role: !GetAtt NorthwindGlueEtlRole.Arn
+      DatabaseName: !Ref NorthwindEventsDatabase
+      TablePrefix: curated_
+      Targets:
+        S3Targets:
+          - Path: !Sub "s3://${DataBucketName}/${CuratedFeaturesPrefix}/"
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+
+  # -------------------------------------------------------------------
+  # Glue ETL Job
+  # -------------------------------------------------------------------
+  ProductWeekEtlJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: northwind-product-week-etl-job
+      Role: !GetAtt NorthwindGlueEtlRole.Arn
+      GlueVersion: "5.0"
+      WorkerType: G.1X
+      NumberOfWorkers: 4
+      MaxRetries: 0
+      Timeout: 60
+      ExecutionProperty:
+        MaxConcurrentRuns: 1
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub "s3://${GlueAssetsBucketName}/${GlueScriptKey}"
+        PythonVersion: "3"
+      DefaultArguments:
+        "--job-language": python
+        "--TempDir": !Sub "s3://${GlueAssetsBucketName}/temporary/"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--enable-glue-datacatalog": "true"
+        # Full recompute every run on purpose: rolling averages and
+        # launch-week both require the ENTIRE history each run, not just
+        # yesterday's new files, so job bookmarks would be actively wrong
+        # here.
+        "--job-bookmark-option": job-bookmark-disable
+        # Read directly from S3, bypassing the Glue Catalog table - with
+        # ~104 weeks of history the raw/events/ layout produces tens of
+        # thousands of partitions, and GetPartitions against that many
+        # partitions is what caused the job to hang for the full timeout
+        # (confirmed: two runs both died at exactly the configured Timeout
+        # with zero progress). The transform filters by the event_type
+        # CONTENT column, not S3 partition values, so the Catalog table
+        # (still crawled/maintained for Athena querying) isn't needed here.
+        "--RAW_EVENTS_PATH": !Sub "s3://${DataBucketName}/${RawEventsPrefix}/"
+        "--OUTPUT_PATH": !Sub "s3://${DataBucketName}/${CuratedFeaturesPrefix}/"
+
+  # -------------------------------------------------------------------
+  # Infra-capacity track (lightweight, additive): one-off Glue job +
+  # curated-only crawler. Deliberately NO raw crawler and NO
+  # Workflow/triggers - this is a static historical dataset for training,
+  # not a continuously-arriving live stream, so it's run by hand once
+  # (aws glue start-job-run, then aws glue start-crawler), matching the
+  # business track's own precedent of reading raw directly via
+  # from_options rather than through the Catalog.
+  # -------------------------------------------------------------------
+  InfraCapacityEtlJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: northwind-infra-capacity-etl-job
+      Role: !GetAtt NorthwindGlueEtlRole.Arn
+      GlueVersion: "5.0"
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      MaxRetries: 0
+      Timeout: 30
+      ExecutionProperty:
+        MaxConcurrentRuns: 1
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub "s3://${GlueAssetsBucketName}/${InfraGlueScriptKey}"
+        PythonVersion: "3"
+      DefaultArguments:
+        "--job-language": python
+        "--TempDir": !Sub "s3://${GlueAssetsBucketName}/temporary/"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--enable-glue-datacatalog": "true"
+        "--job-bookmark-option": job-bookmark-disable
+        "--RAW_INFRA_PATH": !Sub "s3://${DataBucketName}/${InfraMetricsPrefix}/"
+        "--OUTPUT_PATH": !Sub "s3://${DataBucketName}/${CuratedInfraCapacityPrefix}/"
+
+  InfraCapacityCuratedCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: northwind-infra-capacity-curated-crawler
+      Role: !GetAtt NorthwindGlueEtlRole.Arn
+      DatabaseName: !Ref NorthwindEventsDatabase
+      TablePrefix: curated_
+      Targets:
+        S3Targets:
+          - Path: !Sub "s3://${DataBucketName}/${CuratedInfraCapacityPrefix}/"
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+
+  # -------------------------------------------------------------------
+  # Workflow + 3 triggers: SCHEDULED -> crawl raw -> CONDITIONAL(crawl
+  # SUCCEEDED) -> run job -> CONDITIONAL(job SUCCEEDED) -> crawl curated
+  # -------------------------------------------------------------------
+  NorthwindDailyWorkflow:
+    Type: AWS::Glue::Workflow
+    Properties:
+      Name: northwind-daily-etl-workflow
+      Description: Daily crawl-raw -> ETL -> crawl-curated pipeline for product_week features.
+      MaxConcurrentRuns: 1
+
+  StartRawCrawlTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: northwind-trigger-start-raw-crawl
+      WorkflowName: !Ref NorthwindDailyWorkflow
+      Type: SCHEDULED
+      Schedule: !Ref DailyScheduleCron
+      StartOnCreation: true
+      Actions:
+        - CrawlerName: !Ref RawEventsCrawler
+
+  StartEtlJobTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: northwind-trigger-start-etl-job
+      WorkflowName: !Ref NorthwindDailyWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Conditions:
+          - LogicalOperator: EQUALS
+            CrawlerName: !Ref RawEventsCrawler
+            CrawlState: SUCCEEDED
+      Actions:
+        - JobName: !Ref ProductWeekEtlJob
+
+  StartCuratedCrawlTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: northwind-trigger-start-curated-crawl
+      WorkflowName: !Ref NorthwindDailyWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Conditions:
+          - LogicalOperator: EQUALS
+            JobName: !Ref ProductWeekEtlJob
+            State: SUCCEEDED
+      Actions:
+        - CrawlerName: !Ref CuratedFeaturesCrawler
+
+Outputs:
+  DatabaseName:
+    Value: !Ref NorthwindEventsDatabase
+  RawEventsCrawlerName:
+    Value: !Ref RawEventsCrawler
+  CuratedFeaturesCrawlerName:
+    Value: !Ref CuratedFeaturesCrawler
+  EtlJobName:
+    Value: !Ref ProductWeekEtlJob
+  WorkflowName:
+    Value: !Ref NorthwindDailyWorkflow
+  GlueRoleArn:
+    Value: !GetAtt NorthwindGlueEtlRole.Arn
+  CuratedOutputS3Path:
+    Value: !Sub "s3://${DataBucketName}/${CuratedFeaturesPrefix}/"
+  InfraCapacityEtlJobName:
+    Value: !Ref InfraCapacityEtlJob
+  InfraCapacityCuratedCrawlerName:
+    Value: !Ref InfraCapacityCuratedCrawler
+  CuratedInfraOutputS3Path:
+    Value: !Sub "s3://${DataBucketName}/${CuratedInfraCapacityPrefix}/"

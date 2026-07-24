@@ -6,6 +6,9 @@ samconfig.toml
 # Live/local config containing real endpoint URLs (see config.example.js)
 northwind-case-study-infrastructure/northwind-ingestion-sim/simulator/config.js
 
+# Generated training data/artifacts (regeneratable via the scripts, not source)
+northwind-case-study-infrastructure/northwind-training-pipeline/work/
+
 # Python
 __pycache__/
 *.pyc
