@@ -40,7 +40,14 @@ TZ_OFFSETS = ["+02:00", "-05:00", "+09:00", "-08:00"]
 
 WEEKS_TO_BACKFILL = 104
 MIN_SESSIONS_PER_WEEK = 80
-MAX_SESSIONS_PER_WEEK = 250
+# Recalibrated from 250: real live ingestion (running since 2026-07-13) has
+# been producing ~350-410 new_subscriptions/week/product - roughly double
+# what a 250-session ceiling could ever produce even at ~70% conversion
+# (250*0.7=175, matching the ORIGINAL backfill's observed train max of 195).
+# This created a hard step-change exactly at the backfill/live-data seam
+# (see MODEL_PERFORMANCE_REPORT.md). 550*0.7=385 lands in the middle of the
+# observed live range, giving the growth trend a smooth handoff instead.
+MAX_SESSIONS_PER_WEEK = 550
 WEEKLY_NOISE = 0.20  # +/- 20%
 
 MAX_WORKERS = 64
@@ -180,14 +187,31 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--weeks", type=int, default=WEEKS_TO_BACKFILL)
     parser.add_argument("--dry-run", action="store_true", help="Generate but do not upload; print counts only.")
+    parser.add_argument(
+        "--end-week-start",
+        type=str,
+        default=None,
+        help=(
+            "ISO date (YYYY-MM-DD, must be a Monday) for the most recent week "
+            "to backfill, exclusive of real live data. Defaults to the "
+            "current real-world week if omitted - but real ingestion has "
+            "been running continuously, so on a re-run this MUST be pinned "
+            "explicitly to the day before the first real live week "
+            "(2026-07-13), i.e. pass 2026-07-06, or a naive default here "
+            "would overlap with genuine live data."
+        ),
+    )
     args = parser.parse_args()
 
     total_weeks = args.weeks
 
-    now = datetime.now(timezone.utc)
-    current_week_start = (now - timedelta(days=now.weekday())).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    if args.end_week_start:
+        current_week_start = datetime.strptime(args.end_week_start, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    else:
+        now = datetime.now(timezone.utc)
+        current_week_start = (now - timedelta(days=now.weekday())).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
 
     session = boto3.Session(profile_name=AWS_PROFILE)
     s3 = session.client("s3")

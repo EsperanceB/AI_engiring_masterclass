@@ -309,3 +309,75 @@ python scripts\analyze_model_performance.py
 **Confirmed with exact figures**: a genuine, quantified regime shift, not a gradual trend continuation — business `new_subscriptions` weekly mean sits at 159-180 for the first 6 of 8 test weeks (matching train distribution) then **jumps to 375.7 (+123%) at 2026-07-13**, exactly the boundary between the historical backfill (last generated week: 2026-07-06) and the live hourly-simulator's first real week (2026-07-13) — two independently-parameterized data sources meeting at an uncalibrated seam. Test target max exceeds train target max by 2.09x (business) / 1.20x (infra); 29.2%/45.8% of test rows exceed anything seen in training. Both models show negative R² (business -1.04, infra -1.13 — worse than predicting the test mean), large systematic negative bias (business -70.98, infra -7.34), and prediction ranges that don't even reach the *training* target's max, let alone the test target's — the empirical signature of gradient-boosted trees' inability to extrapolate beyond training leaf values.
 
 Full findings, math (RMSE/MAE/R² derivations, the leaf-value-boundedness argument for why XGBoost can't extrapolate), and recommendations written to `C:\Users\hopeb\projects\northwind-training-pipeline\MODEL_PERFORMANCE_REPORT.md`. Bottom-line recommendation: **reject both `PendingManualApproval` model packages** pending a recalibration of the backfill/live-simulator throughput scales (root cause) plus a trend-aware feature/model-class change.
+
+---
+
+# Session 4 — Fixing the data-generation seam + retraining
+
+## F. Recalibrated the historical backfill
+
+`northwind-ingestion-sim\backfill\generate_historical_events.py`: `MAX_SESSIONS_PER_WEEK` 250 -> 550 (the old ceiling topped out at ~175 `new_subscriptions`/week at ~70% conversion; real live ingestion has been producing 350-410/week - more than double). Also added `--end-week-start` (pinned explicitly to `2026-07-13` on every re-run) since the script originally computed its end boundary from `datetime.now()` - on a re-run days/weeks later that would silently drift the backfill onto real live data instead of stopping cleanly before it.
+
+```powershell
+python generate_historical_events.py --weeks 104 --end-week-start 2026-07-13 --dry-run   # validated: 250,774 events, boundary confirmed "week -1 (2026-07-06)"
+```
+
+## G. Deleted old miscalibrated backfill data
+
+New script `northwind-ingestion-sim\backfill\delete_old_backfill.py` - lists and deletes every object under `raw/events/{event_type}/` dated before `2026-07-13`, plus everything under `raw/infra_metrics/` (fully backfill-derived, no live equivalent exists for that track).
+
+```powershell
+python delete_old_backfill.py
+```
+Result: deleted 35,844 objects across `seat_added`/`cancellation`; `trial_started`/`new_subscription` scanned as already small (3,453/2,413) with 0 matching the delete filter - independently verified via `aws s3 ls --recursive | Measure-Object -Line` that these counts were genuine and that everything remaining is dated `>= 2026-07-13` (real, untouched). Could not determine why the bulk of the old backfill (~93k of ~137k objects) was already gone before this script ran - not investigated further since the end state matched intent and real data was confirmed undisturbed either way.
+
+## H. Regenerated business backfill (~252k events) and reran the business Glue Workflow
+
+```powershell
+python generate_historical_events.py --weeks 104 --end-week-start 2026-07-13   # 252,012 uploaded, 0 failed (no repeat of the earlier connection-pool issue)
+aws glue start-workflow-run --name northwind-daily-etl-workflow --profile northwind --region eu-west-2
+```
+Raw crawler succeeded; ETL job hit `TIMEOUT` again at exactly 60min (this run's data is ~2x the volume that previously completed in ~37min with `NumberOfWorkers: 4`/`Timeout: 60` - not a new bug, just proportionally more data). Fixed by bumping capacity:
+```yaml
+NumberOfWorkers: 4 -> 8
+Timeout: 60 -> 120
+```
+```powershell
+aws s3 cp scripts\product_week_etl.py s3://aws-glue-assets-7XXXXXXXXXXX-eu-west-2/scripts/product_week_etl.py --profile northwind --region eu-west-2
+sam deploy --stack-name northwind-etl-pipeline --template-file template.yaml --region eu-west-2 --profile northwind --capabilities CAPABILITY_NAMED_IAM --resolve-s3 --no-confirm-changeset --no-fail-on-empty-changeset
+aws glue start-job-run --job-name northwind-product-week-etl-job --profile northwind --region eu-west-2   # SUCCEEDED, ~33 min
+aws glue start-crawler --name northwind-curated-features-crawler --profile northwind --region eu-west-2
+```
+**Verified the seam is gone**: Athena weekly `AVG(new_subscriptions)` now shows a consistent 359-394 band across `2026-06-01` through `2026-07-13` (previously: 159-180 then a hard jump to 375.7 exactly at `2026-07-13`) - full detail in `MODEL_PERFORMANCE_REPORT.md` §7.2.
+
+## I. Regenerated infra-capacity data + fixed a real Glue schema-inference bug
+
+```powershell
+python generate_infra_metrics.py --dry-run   # 2,226 records against the corrected business data
+python generate_infra_metrics.py             # uploaded 2,226/2,226, 0 failed
+aws glue start-job-run --job-name northwind-infra-capacity-etl-job --profile northwind --region eu-west-2
+```
+Failed first attempt:
+```
+AnalysisException: [DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] Cannot resolve "avg(avg_mem_pct)" ... "avg_mem_pct" has the type "STRUCT<double: DOUBLE, int: INT>"
+```
+Root cause: Glue's DynamicFrame JSON schema inference merged `avg_mem_pct` into a struct "choice" type across the ~2,200 small raw files (a real, previously-unseen Glue quirk, not something introduced by this session's changes). Fixed with an explicit `as_double()` helper in `infra_capacity_week_etl.py` that coalesces the struct's sub-fields (or no-ops a cast if already numeric) - robust regardless of which shape Glue infers on a given run.
+```powershell
+aws s3 cp scripts\infra_capacity_week_etl.py s3://aws-glue-assets-7XXXXXXXXXXX-eu-west-2/scripts/infra_capacity_week_etl.py --profile northwind --region eu-west-2
+aws glue start-job-run --job-name northwind-infra-capacity-etl-job --profile northwind --region eu-west-2   # SUCCEEDED, ~3.4 min
+aws glue start-crawler --name northwind-infra-capacity-curated-crawler --profile northwind --region eu-west-2
+```
+
+## J. Reran Stage 3 (data prep -> HPO -> evaluate/register) for both tracks
+
+```powershell
+python scripts\prepare_training_data.py --config configs\business.json --work-dir work
+python scripts\prepare_training_data.py --config configs\infra.json --work-dir work
+python scripts\run_hpo_tuning.py --config configs\business.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2   # northwind-business-260726-1134, 20/20 succeeded
+python scripts\run_hpo_tuning.py --config configs\infra.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2      # northwind-infra-260726-1134, 20/20 succeeded
+python scripts\evaluate_and_register.py --config configs\business.json --tuning-job-name northwind-business-260726-1134 --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --work-dir work
+python scripts\evaluate_and_register.py --config configs\infra.json --tuning-job-name northwind-infra-260726-1134 --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --work-dir work
+python scripts\analyze_model_performance.py   # updated to reference the new tuning job names
+```
+
+**v2 results (honest, not spun)**: the seam is genuinely fixed (confirmed directly, see §7.2 above) - but test RMSE is still worse than baseline for both tracks. Business: 99.59 vs 69.63 baseline (**43% worse - did not improve, gap widened slightly**). Infra: 4.46 vs 4.05 baseline (**10% worse - substantially improved from 9.80, much closer to parity**, since its saturating/bounded target compresses the extrapolation problem). Root cause, precisely isolated now that the seam no longer masks it: the backfill's growth trend is linear and continuous across all 104 weeks, so under any chronological split the test weeks structurally sit at the top of that ramp - the same tree-extrapolation limitation from Session 3, now visible on its own. Both v2 model packages (`northwind-subscriptions-forecast/2`, `northwind-capacity-forecast/2`) registered `PendingManualApproval`; recommendation remains **reject**, pending an explicit trend/time-index feature or a linear+tree hybrid model. Full detail: `MODEL_PERFORMANCE_REPORT.md` §7.

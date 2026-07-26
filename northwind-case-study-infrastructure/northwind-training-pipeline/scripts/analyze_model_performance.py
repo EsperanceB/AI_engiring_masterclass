@@ -27,13 +27,13 @@ TRACKS = {
         "curated_s3_path": "s3://northwind-case-study-ml-ai-engineering/curated/features/product_week/",
         "entity_col": "product_id",
         "target_col": "new_subscriptions",
-        "tuning_job": "northwind-business-260722-2022",
+        "tuning_job": "northwind-business-260726-1134",
     },
     "infra": {
         "curated_s3_path": "s3://northwind-case-study-ml-ai-engineering/curated/features/infra_capacity_week/",
         "entity_col": "service_id",
         "target_col": "avg_cpu_pct",
-        "tuning_job": "northwind-infra-260723-1014",
+        "tuning_job": "northwind-infra-260726-1134",
     },
 }
 

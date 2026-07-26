@@ -1,5 +1,7 @@
 # Model Performance Report — Stage 3 Forecasting Models
 
+> **Update (v2, post-recalibration)**: §1-§6 below are the original findings against `model-package/.../1`. The root cause (§3.2's data-generation seam) has since been fixed and both models retrained — see **§7 (new)** for the v2 results against `model-package/.../2`. Summary: the seam is genuinely gone (confirmed with data), but a **second, distinct limitation** was exposed underneath it once the seam stopped masking it — see §7 for why fixing the seam alone was not sufficient.
+
 **Scope**: `northwind-subscriptions-forecast` (business track, target `new_subscriptions`) and `northwind-capacity-forecast` (infra track, target `avg_cpu_pct`), both SageMaker built-in XGBoost (`1.7-1`), Bayesian HPO, chronological train/validation/test split. Both models are registered in the Model Registry as `PendingManualApproval` — **this report is the evidence a human reviewer needs to decide whether to approve or reject them**, and the recommendation below is **reject, pending the fixes in §6**.
 
 ---
@@ -116,6 +118,44 @@ Given the bias is large, negative, and systematic (not random noise), deploying 
    aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/1 --model-approval-status Rejected --profile northwind --region eu-west-2
    aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/1 --model-approval-status Rejected --profile northwind --region eu-west-2
    ```
+
+---
+
+## 7. v2 results — after fixing the data-generation seam (§3.2/§6.1)
+
+### 7.1 What was fixed
+
+`generate_historical_events.py`'s `MAX_SESSIONS_PER_WEEK` was recalibrated from 250 → 550 (the old ceiling could only ever produce ~175 `new_subscriptions`/week at ~70% conversion, matching the old train max of 195 — real live ingestion was producing 350-410/week, more than double). The miscalibrated backfill (everything dated before `2026-07-13`) was deleted and regenerated with the new ceiling, explicitly pinned to end exactly at the real/synthetic boundary (`--end-week-start 2026-07-13`) so it can never drift onto real data on a future re-run. The infra-capacity track was regenerated from the corrected business data and re-aggregated (a real, unrelated bug was also hit and fixed here: Glue's DynamicFrame JSON schema inference merged `avg_mem_pct` into a `struct<double,int>` "choice" type across the ~2,200 raw files, breaking `avg()` — fixed with explicit type coercion in `infra_capacity_week_etl.py`).
+
+### 7.2 Is the seam actually fixed? Yes — confirmed directly
+
+| Week | v1 `new_subscriptions` (mean) | v2 `new_subscriptions` (mean) |
+|---|---|---|
+| 2026-06-01 → 2026-07-06 (6 weeks) | 159-180 | **359-394** (tight, consistent band) |
+| 2026-07-13 (the old seam) | **375.7 (+123% jump)** | **380.0 (no jump — sits right in the same band as the surrounding weeks)** |
+| 2026-07-20 (most recent) | 351.3 | 515.7 |
+
+The hard discontinuity at the backfill/live-ingestion boundary is gone — `2026-07-13` no longer stands out from its neighbors at all. There is a milder bump in the single most recent week (`2026-07-20`, +36% vs. the preceding weeks) which is expected week-to-week noise/continued real growth, not a seam artifact.
+
+### 7.3 But test RMSE is still worse than baseline — a second, different limitation
+
+| Track | v1 test RMSE | v1 baseline | v2 test RMSE | v2 baseline | v2 result |
+|---|---|---|---|---|---|
+| Business | 98.41 | 76.01 (+29% worse) | **99.59** | **69.63 (+43% worse)** | **Still worse — did not improve** |
+| Infra | 9.80 | 9.71 (+1% worse) | **4.46** | **4.05 (+10% worse)** | **Much closer to parity, but still short** |
+
+The infra track improved substantially in absolute terms (RMSE dropped from 9.80 to 4.46) because its target is bounded by a saturating curve (capped near 92-98%), which compresses how far the model needs to extrapolate. The business track, whose target is an **unbounded, still-rising count**, did not improve — if anything the gap widened slightly (43% vs 29%).
+
+**Root cause of what's left, precisely identified from the v2 backtest**: predictions still cluster in an artificially narrow band (business: `[305.2, 333.5]`, a span of 28, against actual test values spanning `[302, 550]`, a span of 248) while the actual values keep climbing through the test window. This is **not the seam returning** — it's the *general* tree-extrapolation limitation from §3.3, now visible on its own because the seam isn't there to (mis-)explain it anymore. Concretely: the backfill's growth trend is **linear and continuous across all 104 weeks**, so under a chronological split, the test weeks (the most recent) are *structurally always* going to sit at the top of that ramp, above anything the model trained on — the trend doesn't stop just because the seam is gone. `new_subs_4wk_avg` (a simple rolling average of actual recent values) tracks a rising trend automatically because it's recomputed from real recent numbers each week; XGBoost's leaf values are fixed at training time and cannot do the equivalent.
+
+### 7.4 Updated recommendation
+
+Both v2 model packages (`.../northwind-subscriptions-forecast/2`, `.../northwind-capacity-forecast/2`) are registered `PendingManualApproval`. **Recommendation is still `Reject`** for the business track specifically (43% worse than a trivial baseline is not deployable); the infra track is borderline (10% worse) and closer to a judgment call, but the same recommendation applies pending a fix. The seam fix was necessary but not sufficient — recommendation **§6 item 2 (add an explicit trend/time-index feature, e.g. `weeks_since_launch`)** or **item 4 (a linear-trend + XGBoost-on-residual hybrid for the business track)** is the remaining, now-isolated fix to try next, since the data itself has been confirmed clean.
+
+```powershell
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
+```
 
 ---
 

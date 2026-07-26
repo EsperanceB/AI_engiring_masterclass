@@ -61,7 +61,27 @@ def week_start_col(ts_col):
     return F.to_date(F.date_trunc("week", ts_col))
 
 
+def as_double(df: DataFrame, col_name: str) -> DataFrame:
+    """Defensive coercion to a plain double column. Glue's DynamicFrame
+    JSON schema inference can merge a numeric column into a
+    struct<double:DOUBLE,int:INT> "choice" type if it samples files whose
+    values happen to look integral vs fractional across the ~2,200 small
+    files - confirmed via a real AnalysisException on avg(avg_mem_pct)
+    otherwise. Handles both the struct case (coalesce sub-fields) and the
+    already-plain-numeric case (a no-op cast) so this is safe regardless of
+    which shape Glue happened to infer on a given run."""
+    field_type = dict(df.dtypes)[col_name]
+    if field_type.startswith("struct"):
+        return df.withColumn(
+            col_name,
+            F.coalesce(F.col(f"{col_name}.double"), F.col(f"{col_name}.int").cast("double")),
+        )
+    return df.withColumn(col_name, F.col(col_name).cast("double"))
+
+
 raw = read_raw_infra_metrics().withColumn("event_ts", F.to_timestamp("timestamp"))
+raw = as_double(raw, "avg_cpu_pct")
+raw = as_double(raw, "avg_mem_pct")
 
 week_agg = (
     raw.withColumn("week_start", week_start_col(F.col("event_ts")))

@@ -184,9 +184,14 @@ Resources:
       Role: !GetAtt NorthwindGlueEtlRole.Arn
       GlueVersion: "5.0"
       WorkerType: G.1X
-      NumberOfWorkers: 4
+      # Bumped from 4->8 workers and 60->120min timeout: the recalibrated
+      # backfill (~252k events, ~2x the previous ~137k) pushed the prior
+      # settings' runtime just past the 60min timeout (37min actual for
+      # 137k events scales to ~65-70min for 252k) - not a new bug, just
+      # proportionally more data to read/aggregate.
+      NumberOfWorkers: 8
       MaxRetries: 0
-      Timeout: 60
+      Timeout: 120
       ExecutionProperty:
         MaxConcurrentRuns: 1
       Command:
