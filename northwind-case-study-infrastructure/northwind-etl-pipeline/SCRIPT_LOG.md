@@ -381,3 +381,42 @@ python scripts\analyze_model_performance.py   # updated to reference the new tun
 ```
 
 **v2 results (honest, not spun)**: the seam is genuinely fixed (confirmed directly, see §7.2 above) - but test RMSE is still worse than baseline for both tracks. Business: 99.59 vs 69.63 baseline (**43% worse - did not improve, gap widened slightly**). Infra: 4.46 vs 4.05 baseline (**10% worse - substantially improved from 9.80, much closer to parity**, since its saturating/bounded target compresses the extrapolation problem). Root cause, precisely isolated now that the seam no longer masks it: the backfill's growth trend is linear and continuous across all 104 weeks, so under any chronological split the test weeks structurally sit at the top of that ramp - the same tree-extrapolation limitation from Session 3, now visible on its own. Both v2 model packages (`northwind-subscriptions-forecast/2`, `northwind-capacity-forecast/2`) registered `PendingManualApproval`; recommendation remains **reject**, pending an explicit trend/time-index feature or a linear+tree hybrid model. Full detail: `MODEL_PERFORMANCE_REPORT.md` §7.
+
+---
+
+# Session 5 — Linear-trend + XGBoost-residual hybrid (v3)
+
+## K. Implemented the hybrid model
+
+Rejected the simpler "add a trend feature" idea on the way in: a monotonic input feature doesn't help, because trees still can't extrapolate their *output* beyond training-range leaf values, and the test set's week-index values are themselves unseen in training regardless. Implemented the mathematically sound version instead:
+
+- `prepare_training_data.py`: added `fit_linear_trend()`/`predict_linear_trend()` (OLS via `numpy.linalg.lstsq`, `target ~ intercept + week_index + entity_dummies`, fit on **train rows only**). `train.csv`/`validation.csv` now export `detrended_target` (target minus the fitted trend) as the XGBoost target; `test.csv` keeps the TRUE target unchanged (its contract with `evaluate_and_register.py` didn't change), with the held-out trend prediction exported separately to `{track}_test_trend.csv` for re-adding at evaluation time.
+- `evaluate_and_register.py` / `analyze_model_performance.py`: both updated to add `test_trend.csv`'s values back to the booster's raw (residual-space) prediction before computing any metric.
+
+```powershell
+python scripts\prepare_training_data.py --config configs\business.json --work-dir work
+python scripts\prepare_training_data.py --config configs\infra.json --work-dir work
+```
+Fitted trend coefficients printed directly: business `53.98 + 3.296*week_index` (+ small per-product offsets); infra `31.50 + 0.689*week_index` (+ per-service offsets).
+
+## L. Reran HPO + evaluation for both tracks
+
+```powershell
+python scripts\run_hpo_tuning.py --config configs\business.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2   # northwind-business-260726-1403
+python scripts\run_hpo_tuning.py --config configs\infra.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2      # northwind-infra-260727-1206
+python scripts\evaluate_and_register.py --config configs\business.json --tuning-job-name northwind-business-260726-1403 --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --work-dir work
+python scripts\evaluate_and_register.py --config configs\infra.json --tuning-job-name northwind-infra-260727-1206 --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --work-dir work
+python scripts\analyze_model_performance.py
+```
+
+Business registration failed on the first attempt:
+```
+ClientError: ValidationException ... customerMetadataProperties ... Member must satisfy regular expression pattern: ([\p{L}\p{Z}\p{N}_.:\/=+\-@]*)${1,256}
+```
+Root cause: `CustomerMetadataProperties` values only permit letters/spaces/numbers/`_.:/=+-@` - no brackets, commas, or quotes, and the trend-coefficients list was being passed via Python's `str(list)` repr. Fixed by space-joining the values instead of using list repr.
+
+**v3 results - a genuinely different finding per track, not spun**:
+- **Business: the fix works.** Test RMSE 99.59 -> **60.89** (now **12.6% BETTER than the 69.63 baseline**, first positive R² across every version: +0.067). Registered as `northwind-subscriptions-forecast/3`.
+- **Infra: the fix backfires.** Test RMSE 4.46 -> **8.88** (**119% worse** than the 4.05 baseline, R² -7.31, bias flipped from -3.21 to **+8.22** - systematically over-predicting now). Root cause: the infra generator produces `avg_cpu_pct` via a genuinely *saturating* curve (98% ceiling by design) - fitting a **linear** trend to a saturating process and extrapolating it necessarily overshoots once projected far enough (confirmed directly: the trend component alone reaches `[98.2, 105.5]`, already past both the generator's ceiling and the entire training range). The business track's target has no such ceiling, which is exactly why the identical technique helped one track and hurt the other. Registered as `northwind-capacity-forecast/3`, but v2 (no hybrid, 10% worse than baseline) remains the better of the three infra versions.
+
+Final recommendation, per track (full detail + exact approve/reject CLI commands in `MODEL_PERFORMANCE_REPORT.md` §8.4): **approve business v3**, **reject all three infra versions** (v2 is least-bad but still short of baseline) pending a shape-matched fix (e.g. fit the trend on a logit-transformed target so extrapolation naturally saturates, rather than assuming linearity).

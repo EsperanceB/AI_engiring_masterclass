@@ -1,6 +1,8 @@
 # Model Performance Report — Stage 3 Forecasting Models
 
-> **Update (v2, post-recalibration)**: §1-§6 below are the original findings against `model-package/.../1`. The root cause (§3.2's data-generation seam) has since been fixed and both models retrained — see **§7 (new)** for the v2 results against `model-package/.../2`. Summary: the seam is genuinely gone (confirmed with data), but a **second, distinct limitation** was exposed underneath it once the seam stopped masking it — see §7 for why fixing the seam alone was not sufficient.
+> **Update (v2, post-recalibration)**: §1-§6 below are the original findings against `model-package/.../1`. The root cause (§3.2's data-generation seam) has since been fixed and both models retrained — see **§7** for the v2 results against `model-package/.../2`. Summary: the seam is genuinely gone (confirmed with data), but a **second, distinct limitation** was exposed underneath it once the seam stopped masking it.
+>
+> **Update (v3, linear-trend + XGBoost-residual hybrid)**: §7's remaining limitation has been addressed with a hybrid model — see **§8 (new)** for the v3 results against `model-package/.../3`. Summary: **the fix works for the business track (now beats baseline) and actively backfires for the infra track (now much worse than baseline)** — a genuinely different, track-specific finding, explained in §8. Final recommendation per track is in §8.4.
 
 **Scope**: `northwind-subscriptions-forecast` (business track, target `new_subscriptions`) and `northwind-capacity-forecast` (infra track, target `avg_cpu_pct`), both SageMaker built-in XGBoost (`1.7-1`), Bayesian HPO, chronological train/validation/test split. Both models are registered in the Model Registry as `PendingManualApproval` — **this report is the evidence a human reviewer needs to decide whether to approve or reject them**, and the recommendation below is **reject, pending the fixes in §6**.
 
@@ -156,6 +158,69 @@ Both v2 model packages (`.../northwind-subscriptions-forecast/2`, `.../northwind
 aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
 aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
 ```
+
+---
+
+## 8. v3 results — linear-trend + XGBoost-residual hybrid
+
+### 8.1 What changed
+
+§7.3 isolated the remaining problem precisely: XGBoost's leaf values are bounded by the training target range, and a genuine continuous growth trend means the test window (most recent weeks) always sits above that range under a chronological split — no amount of HPO or feature engineering *within XGBoost* fixes that, because it's a structural property of tree ensembles, not a tuning gap. A plain **linear model can extrapolate** (evaluating a fitted line beyond its domain is not the same failure mode), so `prepare_training_data.py` now:
+
+1. Adds `week_index` (ordinal week rank, 0 = earliest) purely as a regressor for a linear trend model — `target ~ intercept + week_index + entity_dummies`, fit via OLS on **train rows only**.
+2. Computes `detrended_target = target − trend_prediction` for train/validation, and trains XGBoost on that residual instead of the raw target.
+3. At evaluation time (`evaluate_and_register.py`), extrapolates the same fitted line to the test weeks and **adds it back** to XGBoost's residual prediction to recover the final forecast.
+
+This is architecturally clean: the linear component owns everything extrapolatable, XGBoost only ever has to model the bounded, closer-to-stationary leftover pattern — exactly what tree ensembles are actually good at.
+
+### 8.2 Business track: fix works — now beats baseline
+
+| Metric | v2 (post-seam-fix, no hybrid) | v3 (hybrid) |
+|---|---|---|
+| Test RMSE | 99.59 | **60.89** |
+| Test MAE | 75.82 | 51.15 |
+| Test R² | −1.495 | **+0.067** (first positive R² across all versions) |
+| Bias (mean residual) | −73.24 | −9.54 (10x smaller) |
+| Naive-persistence baseline | 69.63 | 69.63 |
+| Result | 43% worse than baseline | **12.6% BETTER than baseline** |
+
+Fitted trend: `new_subscriptions ≈ 53.98 + 3.296 × week_index` (plus small per-product offsets of −1.6/−1.59) — a slope of +3.3 `new_subscriptions`/week/product, which the linear component now correctly projects forward into the test window instead of XGBoost trying and failing to do the same thing from bounded leaf values.
+
+### 8.3 Infra track: fix backfires — now much worse than baseline
+
+| Metric | v2 (post-seam-fix, no hybrid) | v3 (hybrid) |
+|---|---|---|
+| Test RMSE | 4.46 | **8.88** |
+| Test MAE | 3.63 | 8.22 |
+| Test R² | −1.093 | **−7.306** (much worse) |
+| Bias (mean residual) | −3.21 | **+8.22 (flipped sign — now systematically OVER-predicting)** |
+| Naive-persistence baseline | 4.05 | 4.05 |
+| Result | 10% worse than baseline | **119% worse than baseline** |
+
+**Root cause, precisely identified**: the infra generator (`generate_infra_metrics.py`) deliberately produces `avg_cpu_pct` via a *saturating* curve (`20 + 72×(1−e^(−3×load))`, clipped to a 98% ceiling) — a genuinely nonlinear, bounded process, unlike the business track's raw, unbounded count. Fitting a **linear** trend to a saturating curve and extrapolating it is the wrong model for the shape of the data: a line has no ceiling, so projected far enough it necessarily overshoots past where the true process is flattening out. This is directly visible in the numbers — the hybrid's trend component alone reaches `[98.2, 105.5]`, already exceeding the generator's 98% design ceiling and the entire training range's max of 89.8, before XGBoost's residual is even added. The bias flipping from negative (under-predicting, when using raw XGBoost) to positive (over-predicting, with the linear-extrapolation hybrid) is the signature of this exact failure mode.
+
+This is not a bug in the implementation — the hybrid did exactly what it was designed to do (extrapolate a trend linearly); it was simply applied to a target whose true dynamics aren't linear. The business track's target has no such ceiling (subscription counts can keep growing), which is precisely why the same technique helped there and hurt here.
+
+### 8.4 Final, track-specific recommendation
+
+| Track | Best version | Status |
+|---|---|---|
+| Business (`new_subscriptions`) | **v3** (`northwind-subscriptions-forecast/3`) | **Recommend Approve** — genuinely beats baseline (12.6% better), positive R² |
+| Infra (`avg_cpu_pct`) | **v2** (`northwind-capacity-forecast/2`) | Best available, still short of baseline (10% worse) — **Reject for production, but v2 specifically is the closest candidate**; v1 and v3 are both worse than v2 for this track |
+
+```powershell
+# Business: approve the hybrid model (v3)
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/3 --model-approval-status Approved --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-subscriptions-forecast/1 --model-approval-status Rejected --profile northwind --region eu-west-2
+
+# Infra: reject all three - v2 is the least-bad, but still doesn't clear the bar
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/3 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/1 --model-approval-status Rejected --profile northwind --region eu-west-2
+```
+
+**If the infra track needs further work**, the correct next fix — informed directly by §8.3's diagnosis, not a guess — is a trend model that matches the data's actual shape: e.g. fit the linear trend on a **logit-transformed** target (`logit(avg_cpu_pct/100)`) so the extrapolation naturally saturates when transformed back, or fit against `capacity_units_provisioned`'s own step-function pattern instead of assuming linearity. This is a smaller, targeted change to the same hybrid mechanism already built — not a redesign.
 
 ---
 

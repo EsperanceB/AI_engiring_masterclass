@@ -1,6 +1,13 @@
 """Evaluate a completed HPO tuning job's best training job exactly once
 against the held-out test set, then register it in the Model Registry
 with a manual-approval gate (never auto-approved).
+
+The registered XGBoost artifact predicts a DETRENDED residual (see
+prepare_training_data.py's linear-trend + XGBoost-residual hybrid) - this
+script adds the held-out linear trend prediction (fit on train only,
+extrapolated to the test weeks) back to the booster's raw output before
+computing any test-set metric, recovering the forecast in the original
+scale.
 """
 
 import argparse
@@ -81,11 +88,19 @@ def main():
 
     test_csv = os.path.join(args.work_dir, f"{track}_test.csv")
     test_df = pd.read_csv(test_csv, header=None)
-    y_test = test_df.iloc[:, 0].values
+    y_test = test_df.iloc[:, 0].values  # true (non-detrended) target - test.csv's contract is unchanged
     X_test = test_df.iloc[:, 1:].values
 
     dtest = xgb.DMatrix(X_test)
-    y_pred = booster.predict(dtest)
+    residual_pred = booster.predict(dtest)  # XGBoost only ever sees/predicts the DETRENDED residual
+
+    trend_path = os.path.join(args.work_dir, f"{track}_test_trend.csv")
+    trend_pred = pd.read_csv(trend_path, header=None).iloc[:, 0].values
+    assert len(trend_pred) == len(residual_pred), "trend/residual row count mismatch - split manifest out of sync"
+    y_pred = residual_pred + trend_pred  # recover the forecast in the original scale
+    print(f"[{track}] hybrid prediction = XGBoost residual + linear trend "
+          f"(residual range [{residual_pred.min():.2f}, {residual_pred.max():.2f}], "
+          f"trend range [{trend_pred.min():.2f}, {trend_pred.max():.2f}])")
 
     test_rmse = rmse(y_test, y_pred)
     test_mae = mae(y_test, y_pred)
@@ -129,7 +144,12 @@ def main():
 
     model_package_input = {
         "ModelPackageGroupName": config["model_package_group_name"],
-        "ModelPackageDescription": f"{track} track - best job {best_job_name}, test rmse={test_rmse:.4f}",
+        "ModelPackageDescription": (
+            f"{track} track (linear-trend + XGBoost-residual hybrid) - best job {best_job_name}, "
+            f"test rmse={test_rmse:.4f}. NOTE: this Model Package's artifact alone predicts a DETRENDED "
+            f"residual - the linear trend component (coefficients in {track}_split_manifest.json's "
+            f"trend_model) must be added back at inference time; it is not embedded in this artifact."
+        ),
         "InferenceSpecification": {
             "Containers": [{"Image": image_uri_resp, "ModelDataUrl": model_s3_uri}],
             "SupportedContentTypes": ["text/csv"],
@@ -145,11 +165,18 @@ def main():
         },
         "CustomerMetadataProperties": {
             "track": track,
+            "model_type": "linear_trend_plus_xgboost_residual_hybrid",
             "tuning_job_name": args.tuning_job_name,
             "best_training_job_name": best_job_name,
             "test_week_range": f"{manifest['splits']['test']['min_week']} to {manifest['splits']['test']['max_week']}",
-            "validation_rmse": str(best_val_rmse),
-            "test_rmse": str(test_rmse),
+            "validation_rmse_on_detrended_residual": str(best_val_rmse),
+            "test_rmse_final_hybrid": str(test_rmse),
+            # SageMaker's CustomerMetadataProperties values only permit
+            # [letters/spaces/numbers/_.:/=+-@] - no brackets, commas, or
+            # quotes (confirmed via a real ValidationException), so lists
+            # are joined space-separated rather than using Python repr.
+            "trend_coefficients": " ".join(f"{c:.4f}" for c in manifest["trend_model"]["coefficients"]),
+            "trend_design_columns": " ".join(["intercept"] + manifest["trend_model"]["design_columns"]),
         },
     }
 

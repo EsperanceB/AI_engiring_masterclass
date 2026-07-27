@@ -27,13 +27,13 @@ TRACKS = {
         "curated_s3_path": "s3://northwind-case-study-ml-ai-engineering/curated/features/product_week/",
         "entity_col": "product_id",
         "target_col": "new_subscriptions",
-        "tuning_job": "northwind-business-260726-1134",
+        "tuning_job": "northwind-business-260726-1403",
     },
     "infra": {
         "curated_s3_path": "s3://northwind-case-study-ml-ai-engineering/curated/features/infra_capacity_week/",
         "entity_col": "service_id",
         "target_col": "avg_cpu_pct",
-        "tuning_job": "northwind-infra-260726-1134",
+        "tuning_job": "northwind-infra-260727-1206",
     },
 }
 
@@ -117,13 +117,16 @@ def main():
         model_s3_uri = job_desc["ModelArtifacts"]["S3ModelArtifacts"]
         booster = load_booster(session, model_s3_uri)
 
+        # Hybrid model: test.csv keeps the TRUE target (unchanged contract),
+        # but the booster only ever predicts the DETRENDED residual - add
+        # the held-out linear trend prediction back to recover the forecast
+        # in the original scale, matching evaluate_and_register.py exactly.
         test_csv = pd.read_csv(os.path.join(WORK_DIR, f"{track}_test.csv"), header=None)
         y_test = test_csv.iloc[:, 0].values
         X_test = test_csv.iloc[:, 1:].values
-        y_pred = booster.predict(xgb.DMatrix(X_test))
-
-        train_csv = pd.read_csv(os.path.join(WORK_DIR, f"{track}_train.csv"), header=None)
-        y_train = train_csv.iloc[:, 0].values
+        residual_pred = booster.predict(xgb.DMatrix(X_test))
+        trend_pred = pd.read_csv(os.path.join(WORK_DIR, f"{track}_test_trend.csv"), header=None).iloc[:, 0].values
+        y_pred = residual_pred + trend_pred
 
         residuals = y_pred - y_test
         test_rmse = rmse(y_test, y_pred)
@@ -140,9 +143,11 @@ def main():
         row_idx = np.arange(len(residuals))
         recency_corr = np.corrcoef(row_idx, np.abs(residuals))[0, 1]
 
-        print(f"\nModel prediction range on TEST: min={y_pred.min():.3f}, max={y_pred.max():.3f}")
-        print(f"TRAIN target max was: {y_train.max():.3f} (model's max prediction {y_pred.max():.3f} "
-              f"is {'<=' if y_pred.max() <= y_train.max()*1.05 else '>'} ~ train max)")
+        print(f"\nHybrid prediction range on TEST: min={y_pred.min():.3f}, max={y_pred.max():.3f} "
+              f"(residual component: [{residual_pred.min():.3f}, {residual_pred.max():.3f}], "
+              f"trend component: [{trend_pred.min():.3f}, {trend_pred.max():.3f}])")
+        print(f"TRAIN target max was: {train_target.max():.3f} (final hybrid max prediction {y_pred.max():.3f} "
+              f"is {'<=' if y_pred.max() <= train_target.max()*1.05 else '> train max - trend extrapolation is contributing'})")
         print(f"Test RMSE={test_rmse:.4f}  MAE={test_mae:.4f}  R^2={test_r2:.4f}  Bias(mean residual)={bias:.4f}")
         print(f"Naive-persistence baseline RMSE={naive_rmse:.4f}")
         print(f"Correlation(row_index, |residual|) = {recency_corr:.4f} (positive => errors grow toward recent/test-end rows)")
