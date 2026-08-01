@@ -1,0 +1,3 @@
+# scikit-learn, pandas, numpy, joblib all ship preinstalled in the
+# SageMaker SKLearn framework container (framework_version 1.2-1) - no
+# additional dependencies needed.

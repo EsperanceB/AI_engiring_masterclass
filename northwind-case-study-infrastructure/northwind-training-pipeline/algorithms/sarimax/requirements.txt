@@ -1,0 +1,4 @@
+# statsmodels is typically already present in the SKLearn framework image,
+# but pin it explicitly and defensively - installing an already-satisfied
+# pinned requirement is a fast no-op.
+statsmodels==0.14.1

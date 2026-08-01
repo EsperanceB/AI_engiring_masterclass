@@ -100,6 +100,18 @@ def main():
     df = read_curated(config["curated_s3_path"])
     print(f"[{track}] loaded {len(df)} rows across {df[entity_col].nunique()} entities")
 
+    # The event simulator ingests continuously, so the curated ETL's most
+    # recent week(s) can still be mid-week (partially accrued) at the moment
+    # this script runs, giving an artificially low total that isn't a real
+    # week-over-week drop. Confirmed directly: business's last curated week
+    # had new_subscriptions collapse to ~13-17 (vs 300-600 the week before)
+    # purely because that week hadn't finished yet. Only keep weeks that
+    # have fully elapsed (week_start + 7 days <= now).
+    now = pd.Timestamp.now()
+    before_partial = len(df)
+    df = df[df["week_start"] + pd.Timedelta(days=7) <= now].copy()
+    print(f"[{track}] dropped {before_partial - len(df)} rows from still-in-progress week(s) -> {len(df)} rows")
+
     # Drop first-week-per-entity rows (null lag features) - SageMaker's
     # built-in XGBoost CSV mode doesn't accept blank/NaN cells.
     before = len(df)
@@ -171,6 +183,17 @@ def main():
             trend_path = os.path.join(args.work_dir, f"{track}_test_trend.csv")
             split_df[["trend_pred"]].to_csv(trend_path, index=False, header=False)
             print(f"[{track}] wrote test trend predictions -> {trend_path} (added back to XGBoost's residual prediction at eval time)")
+
+            # Row-identity companion file: pooled models (XGBoost/LightGBM/
+            # sklearn) predict directly on test.csv's feature matrix and
+            # inherit its row order automatically, but per-entity models
+            # (Prophet/SARIMAX) produce forecasts keyed by (entity, date) -
+            # this lets their predictions be reassembled into the exact
+            # same 24-row order as test.csv for a fair, row-aligned
+            # comparison. Purely additive: does not change test.csv itself.
+            index_path = os.path.join(args.work_dir, f"{track}_test_index.csv")
+            split_df[[entity_col, "week_start"]].to_csv(index_path, index=False, header=False)
+            print(f"[{track}] wrote test row index -> {index_path} (entity_id, week_start per row, same order as test.csv)")
 
         manifest["splits"][split_name] = {
             "rows": len(split_df),

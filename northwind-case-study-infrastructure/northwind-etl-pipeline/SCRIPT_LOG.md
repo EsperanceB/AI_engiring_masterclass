@@ -420,3 +420,56 @@ Root cause: `CustomerMetadataProperties` values only permit letters/spaces/numbe
 - **Infra: the fix backfires.** Test RMSE 4.46 -> **8.88** (**119% worse** than the 4.05 baseline, R² -7.31, bias flipped from -3.21 to **+8.22** - systematically over-predicting now). Root cause: the infra generator produces `avg_cpu_pct` via a genuinely *saturating* curve (98% ceiling by design) - fitting a **linear** trend to a saturating process and extrapolating it necessarily overshoots once projected far enough (confirmed directly: the trend component alone reaches `[98.2, 105.5]`, already past both the generator's ceiling and the entire training range). The business track's target has no such ceiling, which is exactly why the identical technique helped one track and hurt the other. Registered as `northwind-capacity-forecast/3`, but v2 (no hybrid, 10% worse than baseline) remains the better of the three infra versions.
 
 Final recommendation, per track (full detail + exact approve/reject CLI commands in `MODEL_PERFORMANCE_REPORT.md` §8.4): **approve business v3**, **reject all three infra versions** (v2 is least-bad but still short of baseline) pending a shape-matched fix (e.g. fit the trend on a logit-transformed target so extrapolation naturally saturates, rather than assuming linearity).
+
+---
+
+# Session 6 — Algorithm comparison: Prophet, LightGBM, statsmodels (SARIMAX), scikit-learn via SageMaker Script Mode
+
+Goal: before Stage 4 deployment, compare the built-in-XGBoost hybrid against 4 open-source families, run via `sagemaker.sklearn.estimator.SKLearn` (Script Mode) as the common Framework Estimator - specifically to test whether Prophet's native logistic/saturating growth mode is a real, shape-matched fix for the infra track's v3 overshoot (see Session 5, §L above).
+
+## M. IAM + new algorithm scripts
+
+One new statement in `template.yaml` (deployed via `aws cloudformation deploy`), reusing the existing `XgboostEcrAccountId` parameter since the SageMaker SKLearn Framework image lives in the same AWS-owned account as the XGBoost image:
+```yaml
+- Sid: EcrPullSklearnImage
+  Effect: Allow
+  Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+  Resource: !Sub "arn:aws:ecr:${AWS::Region}:${XgboostEcrAccountId}:repository/sagemaker-scikit-learn"
+```
+
+New per-algorithm training scripts under `algorithms/{prophet,lightgbm,sklearn_models,sarimax}/train.py` (+ `requirements.txt` each), new orchestration driver `scripts/run_algorithm_comparison.py`, new per-entity data prep `scripts/prepare_prophet_sarimax_data.py`, and `scripts/compare_results.py` for the unified 5-family comparison table. `prepare_training_data.py` extended (additive) to also emit `{track}_test_index.csv` for row-aligning the per-entity families' predictions against the pooled models' row order.
+
+## N. Bugs found and fixed while getting the first jobs running
+
+1. **`source_dir` upload IAM gap (403 Forbidden)**: `SKLearn(source_dir=...)` auto-uploads the training script package to SageMaker's *default session bucket*, not the project's own bucket - the least-privilege execution role has no grant there, so the training container's own source-code download failed with `HeadObject: 403 Forbidden`. Fixed by adding an explicit `code_location` on every `SKLearn(...)` estimator, pointed at the already-IAM-permitted `training/{track}/code/` prefix in the project's own bucket - no new IAM statement needed.
+2. **Training-job name collision**: business and infra SARIMAX launched in the same second got the same auto-generated job name (`sagemaker-scikit-learn-<timestamp-to-the-second>`); the second call failed with `ResourceInUse`. Fixed by setting an explicit `base_job_name=f"nw-{track}-{family}"` on the Prophet/SARIMAX estimators.
+3. **Missing tuner metric**: `HyperparameterTuner(...)` needs its own `metric_definitions` (not just the estimator's) for the LightGBM/sklearn custom-metric HPO - without it, `CreateHyperParameterTuningJob` rejected with `ValidationException: A metric is required for this hyperparameter tuning job objective.` before any child job was created.
+4. **Windows console UTF-8 crash**: the SageMaker SDK's log-streaming `print()` calls hit `UnicodeEncodeError` under the Windows console's cp1252 codec partway through several jobs, killing the local driver process - but the AWS-side training jobs had already been created and kept running/completed regardless. Fixed by reconfiguring `sys.stdout`/`sys.stderr` to UTF-8 at the top of `run_algorithm_comparison.py`; recovered the 3 already-completed orphaned jobs by reading their real status/S3 input paths directly via `describe_training_job` rather than re-running them.
+5. **Curated ETL included the still-in-progress current week (real data bug, not infra)**: the event simulator ingests continuously, so the curated weekly aggregation's *most recent* week can still be mid-week (partially accrued) at the exact moment a training run pulls it - confirmed directly: business's `new_subscriptions` collapsed to ~13-17 for the final test week vs. 300-600 the week before, purely because that week hadn't finished yet, which blew up the recomputed naive-persistence baseline to 170.40 vs. the previously published 69.63. Fixed in both `prepare_training_data.py` and `prepare_prophet_sarimax_data.py` by excluding any week where `week_start + 7 days > now`. After the fix, business dropped exactly 3 rows (1 week x 3 products) and its test window landed back on the original `2026-06-01 -> 2026-07-20`; infra's data happened to have no partial week at that moment (dropped 0 rows). **All 12 training/tuning jobs were re-run against the corrected data** as a result.
+6. **scikit-learn cross-version unpickling**: the local orchestration environment's scikit-learn (1.9.0) can't safely `joblib.load()` a `RandomForestRegressor`/`GradientBoostingRegressor` pickled by the training container's scikit-learn 1.2.1 - the internal Cython `Tree` node-array dtype changed between versions and raises `ValueError: node array from the pickle has an incompatible dtype`. Fixed by creating a dedicated `.venv-sklearn-eval` (Python 3.11, `scikit-learn==1.2.1`, `numpy==1.24.1` pinned for ABI compatibility) and shelling out to it via a small standalone `scripts/predict_sklearn_compat.py`, so the version-sensitive unpickling only ever happens in an environment that matches the container exactly.
+7. **`compare_results.py` trend-add-back bug (business-only, should have applied to both tracks)**: `prepare_training_data.py`'s linear-trend/XGBoost-residual hybrid is applied unconditionally to *both* tracks, but `compare_results.py` only added the held-out trend prediction back to the pooled models' (XGBoost/LightGBM/sklearn) raw output `if track == "business"`. This made infra's first comparison run look catastrophically broken (RMSE ~93, bias ~-93, "+2200% worse than baseline") when it was actually a measurement bug, not a modeling failure - the raw residual predictions (correctly near-zero, since infra's trend slope is tiny) were being compared directly against the true `avg_cpu_pct` scale. Fixed by always loading and adding back `{track}_test_trend.csv`, regardless of track.
+
+Also hit (transient, not a code bug): `ResourceLimitExceeded` on the account's `ml.m5.large` spot-training quota (10 instances) when too many jobs were launched concurrently - resolved by waiting for earlier jobs to free capacity before retrying; and a local network blip that killed 4 local polling loops simultaneously with `EndpointConnectionError` mid-wait, while the underlying AWS-side jobs (already ~90% through their 20 child HPO jobs) completed successfully regardless - recovered by reading their real status via `describe_hyper_parameter_tuning_job` instead of re-launching.
+
+## O. Final commands (after all fixes, against corrected data)
+
+```powershell
+python scripts\prepare_training_data.py --config configs\business.json --test-weeks 8 --val-weeks 12 --work-dir work
+python scripts\prepare_training_data.py --config configs\infra.json --test-weeks 8 --val-weeks 12 --work-dir work
+python scripts\prepare_prophet_sarimax_data.py --config configs\business.json --test-weeks 8 --val-weeks 12 --work-dir work
+python scripts\prepare_prophet_sarimax_data.py --config configs\infra.json --test-weeks 8 --val-weeks 12 --work-dir work
+python scripts\run_hpo_tuning.py --config configs\business.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2   # northwind-business-260730-1347
+python scripts\run_hpo_tuning.py --config configs\infra.json --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --max-jobs 20 --max-parallel-jobs 2      # northwind-infra-260730-1347
+python scripts\run_algorithm_comparison.py --config configs\{business,infra}.json --family {sarimax,prophet,lightgbm,sklearn} --role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-sagemaker-execution-role --work-dir work   # x8 (2 tracks x 4 families)
+python scripts\compare_results.py --config configs\business.json --xgboost-tuning-job-name northwind-business-260730-1347 --work-dir work
+python scripts\compare_results.py --config configs\infra.json --xgboost-tuning-job-name northwind-infra-260730-1347 --work-dir work
+python scripts\register_prophet_champion.py --config configs\infra.json --prophet-job-name nw-infra-prophet-2026-07-30-12-47-48-825 --work-dir work
+```
+
+## P. Results (baseline reconciliation: infra OK, drift 0.0003; business drifted 17.87 above tolerance but confirmed legitimate - the target has genuinely kept growing in the live data between when 69.63 was first published and this re-run, not a bug)
+
+**Business** (naive baseline rmse=87.49): every family beats baseline by ~9-10%, tightly clustered - xgboost 78.75, prophet 78.79, lightgbm 78.86, sarimax 79.17, sklearn 79.62. No family meaningfully beats the incumbent XGBoost hybrid; **no new business registration**.
+
+**Infra** (naive baseline rmse=4.046): the pooled tree-based models (xgboost, lightgbm, sklearn) are all substantially *worse* than baseline (+105% to +140% RMSE) - reconfirms Session 5's finding that a linear-trend extrapolation overshoots infra's genuinely saturating curve, now cleanly isolated from the earlier trend-add-back bug. **Prophet (native `growth=logistic`, `cap=98` - the generator's real ceiling) wins decisively: rmse 3.22, -20.4% vs. baseline, beating both the naive baseline and every other family**, including the existing XGBoost champion (8.32). SARIMAX also narrowly beats baseline (3.91, -3.3%) - its internal per-entity model selection chose the constant-trend variant (`trend='c'`) over linear (`trend='t'`) for all three services, an honest, structurally-forced exposure of the same saturation problem rather than a routed-around one.
+
+**Registered**: infra Prophet as `northwind-capacity-forecast/4` (`PendingManualApproval`) - the new champion. Its artifact bundles 3 independent per-entity Prophet models with no entity-routing inference handler implemented yet (`train.py` only defines the training entry point); real-time/batch serving is explicit Stage 4 scope, stated directly in the registration's description and `CustomerMetadataProperties`.

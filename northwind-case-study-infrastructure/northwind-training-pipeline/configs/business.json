@@ -16,5 +16,6 @@
   "naive_baseline_column": "new_subs_4wk_avg",
   "model_package_group_name": "northwind-subscriptions-forecast",
   "training_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/training/business/",
-  "model_artifacts_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/models/business/"
+  "model_artifacts_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/models/business/",
+  "prophet_growth": "linear"
 }

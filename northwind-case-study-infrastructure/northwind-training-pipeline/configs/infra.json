@@ -14,5 +14,7 @@
   "naive_baseline_column": "lag_1_avg_cpu_pct",
   "model_package_group_name": "northwind-capacity-forecast",
   "training_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/training/infra/",
-  "model_artifacts_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/models/infra/"
+  "model_artifacts_s3_prefix": "s3://northwind-case-study-ml-ai-engineering/models/infra/",
+  "prophet_growth": "logistic",
+  "prophet_logistic_cap": 98
 }

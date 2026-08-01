@@ -88,6 +88,17 @@ Resources:
                   - ecr:BatchGetImage
                   - ecr:GetDownloadUrlForLayer
                 Resource: !Sub "arn:aws:ecr:${AWS::Region}:${XgboostEcrAccountId}:repository/sagemaker-xgboost"
+              - Sid: EcrPullSklearnImage
+                # Same AWS-owned account as the XGBoost image (confirmed via
+                # sagemaker.image_uris.retrieve at execution time), different
+                # repo - used as the common Script Mode container for
+                # Prophet/LightGBM/statsmodels/scikit-learn, none of which
+                # have a dedicated SageMaker Framework Estimator.
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:${XgboostEcrAccountId}:repository/sagemaker-scikit-learn"
 
   SubscriptionsForecastModelPackageGroup:
     Type: AWS::SageMaker::ModelPackageGroup

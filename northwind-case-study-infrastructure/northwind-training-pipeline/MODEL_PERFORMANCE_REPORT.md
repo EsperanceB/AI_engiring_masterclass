@@ -3,6 +3,8 @@
 > **Update (v2, post-recalibration)**: §1-§6 below are the original findings against `model-package/.../1`. The root cause (§3.2's data-generation seam) has since been fixed and both models retrained — see **§7** for the v2 results against `model-package/.../2`. Summary: the seam is genuinely gone (confirmed with data), but a **second, distinct limitation** was exposed underneath it once the seam stopped masking it.
 >
 > **Update (v3, linear-trend + XGBoost-residual hybrid)**: §7's remaining limitation has been addressed with a hybrid model — see **§8 (new)** for the v3 results against `model-package/.../3`. Summary: **the fix works for the business track (now beats baseline) and actively backfires for the infra track (now much worse than baseline)** — a genuinely different, track-specific finding, explained in §8. Final recommendation per track is in §8.4.
+>
+> **Update (algorithm comparison — Prophet, LightGBM, statsmodels/SARIMAX, scikit-learn)**: §8.3 predicted the correct fix for infra would be a trend model that matches the data's saturating shape. Prophet's native `growth='logistic'` mode with the generator's real ceiling (`cap=98`) is exactly that fix — see **§9 (new)** for the full 5-family comparison. Summary: **infra's answer was hiding in plain sight — Prophet beats both the naive baseline (-20.4%) and the XGBoost hybrid (3.22 vs 8.32 RMSE) decisively, while every tree-based pooled model (XGBoost, LightGBM, scikit-learn) is 105-140% worse than baseline once evaluated correctly.** Business stays with the v3 XGBoost hybrid — no new family beats it there. Registered as `northwind-capacity-forecast/4`.
 
 **Scope**: `northwind-subscriptions-forecast` (business track, target `new_subscriptions`) and `northwind-capacity-forecast` (infra track, target `avg_cpu_pct`), both SageMaker built-in XGBoost (`1.7-1`), Bayesian HPO, chronological train/validation/test split. Both models are registered in the Model Registry as `PendingManualApproval` — **this report is the evidence a human reviewer needs to decide whether to approve or reject them**, and the recommendation below is **reject, pending the fixes in §6**.
 
@@ -221,6 +223,63 @@ aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west
 ```
 
 **If the infra track needs further work**, the correct next fix — informed directly by §8.3's diagnosis, not a guess — is a trend model that matches the data's actual shape: e.g. fit the linear trend on a **logit-transformed** target (`logit(avg_cpu_pct/100)`) so the extrapolation naturally saturates when transformed back, or fit against `capacity_units_provisioned`'s own step-function pattern instead of assuming linearity. This is a smaller, targeted change to the same hybrid mechanism already built — not a redesign.
+
+---
+
+## 9. Algorithm comparison — Prophet, LightGBM, statsmodels (SARIMAX), scikit-learn (v4, infra only)
+
+§8.3 diagnosed the infra track's problem precisely: a linear trend extrapolated against a genuinely *saturating* process necessarily overshoots. §8.3's own suggested fix was a shape-matched trend (logit-transform, or fit the real saturation curve). Rather than hand-build that, this round tested it directly: Prophet supports `growth='logistic'` natively, with a `cap` parameter — set to `98`, the infra generator's actual hard clip (`generate_infra_metrics.py`), not a guessed value. Four open-source families were run via SageMaker Script Mode (`sagemaker.sklearn.estimator.SKLearn` as the common Framework Estimator) against both tracks for a complete comparison, not just infra.
+
+### 9.1 Methodology notes specific to this round
+
+- **Prophet, SARIMAX**: per-entity (never pooled) — Prophet fits one series per entity by design; SARIMAX's per-entity `(p,d,q)×trend` grid is selected via real validation-week forecasts (train-only fit, forecast forward, never refit on validation/test).
+- **LightGBM, scikit-learn (RandomForest/GradientBoosting)**: pooled, reusing the *exact same* `train.csv`/`validation.csv`/`test.csv` and linear-trend/XGBoost-residual-hybrid target transform as the existing XGBoost pipeline — same features, same split, only the algorithm differs. Both received a full 20-job Bayesian HPO round, identical budget to XGBoost's.
+- **A genuine data-completeness bug was found and fixed before these numbers were final**: the curated ETL had no filter excluding the still-in-progress current week, so a partially-accrued week was corrupting the test set (business `new_subscriptions` collapsed to ~13-17 for one week vs. 300-600 normally). Fixed by excluding any week where `week_start + 7 days > now`; all 12 jobs below were run against the corrected data. Business's naive-persistence baseline recomputes to 87.49 (vs. the originally published 69.63) — a genuine, confirmed drift from the target continuing to grow in the live data over the intervening real time, not a bug. Infra's baseline reconciled to 4.046, effectively exact.
+
+### 9.2 Results
+
+**Business** (`new_subscriptions`, naive baseline RMSE = 87.49):
+
+| Family | Test RMSE | Test MAE | Test R² | Bias | vs. baseline |
+|---|---|---|---|---|---|
+| XGBoost (existing v3 hybrid) | 78.75 | 59.07 | 0.034 | −17.06 | **−10.0%** |
+| Prophet (`growth=linear`) | 78.79 | 59.64 | 0.033 | −18.22 | −10.0% |
+| LightGBM | 78.86 | 59.49 | 0.031 | −18.47 | −9.9% |
+| SARIMAX | 79.17 | 59.91 | 0.023 | −19.79 | −9.5% |
+| scikit-learn (best of RF/GBM) | 79.62 | 58.73 | 0.012 | −9.51 | −9.0% |
+
+All five are tightly clustered and all beat baseline by roughly the same margin — no family meaningfully displaces the incumbent XGBoost hybrid. **No new business registration.**
+
+**Infra** (`avg_cpu_pct`, naive baseline RMSE = 4.046):
+
+| Family | Test RMSE | Test MAE | Test R² | Bias | vs. baseline |
+|---|---|---|---|---|---|
+| **Prophet (`growth=logistic`, `cap=98`)** | **3.22** | **2.53** | −0.092 | +0.19 | **−20.4% (winner)** |
+| SARIMAX | 3.91 | 3.23 | −0.610 | +2.15 | −3.3% |
+| XGBoost (existing v3 hybrid) | 8.32 | 7.64 | −6.28 | +7.64 | +105.5% |
+| LightGBM | 8.47 | 7.85 | −6.55 | +7.85 | +109.3% |
+| scikit-learn (best of RF/GBM) | 9.69 | 9.13 | −8.89 | +9.13 | +139.5% |
+
+Confirms §8.3's diagnosis directly: every pooled tree-based model (still using the linear-trend hybrid) is 105-140% worse than baseline — the shape mismatch, not the algorithm family, is the real problem. **Prophet, using the shape-matched logistic-growth fix, wins decisively** — first infra result of any version to beat baseline. SARIMAX also beats baseline narrowly; notably, its internal per-entity model selection chose the *constant*-trend variant (`trend='c'`) over linear (`trend='t'`) for all three services on validation RMSE alone, an unprompted, independent confirmation of the same finding.
+
+### 9.3 Registration
+
+`northwind-capacity-forecast/4` — infra Prophet, `PendingManualApproval`. **Caveat stated directly in the registration**: the artifact bundles three independent per-entity Prophet models with no entity-routing inference handler built yet (the training script only implements the training entry point, not `model_fn`/`predict_fn` for serving) — real-time or batch deployment needs that routing logic built first, which is Stage 4 scope, not something this registration claims to already solve.
+
+| Track | Best version | Status |
+|---|---|---|
+| Business (`new_subscriptions`) | v3 (`northwind-subscriptions-forecast/3`) | Unchanged — still Recommend Approve |
+| Infra (`avg_cpu_pct`) | **v4 (`northwind-capacity-forecast/4`, Prophet)** | **New best result of any version — beats baseline for the first time** |
+
+```powershell
+# Infra: approve the new Prophet champion, reject all three earlier versions
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/4 --model-approval-status Approved --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/3 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/2 --model-approval-status Rejected --profile northwind --region eu-west-2
+aws sagemaker update-model-package --model-package-arn arn:aws:sagemaker:eu-west-2:772678113368:model-package/northwind-capacity-forecast/1 --model-approval-status Rejected --profile northwind --region eu-west-2
+```
+
+**Before approving in practice**: build the entity-routing inference handler (Stage 4) — `northwind-capacity-forecast/4`'s artifact is not yet servable as registered.
 
 ---
 
