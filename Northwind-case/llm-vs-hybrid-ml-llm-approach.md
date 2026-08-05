@@ -1,7 +1,7 @@
 ##  Why an LLM Wouldn’t Work Well Here
 
 ### **1. Nature of the Problem**
-Your SaaS forecasting and scoring pipeline deals with **structured, numeric, time‑series data** — usage logs, API calls, subscription events, etc.  
+The SaaS forecasting and scoring pipeline deals with **structured, numeric, time‑series data** — usage logs, API calls, subscription events, etc.  
 LLMs (Large Language Models) are **text‑based pattern recognizers**, not numerical forecasters. They don’t natively understand statistical dependencies like seasonality, lag, or variance.  
 
 - **Forecasting** requires regression models that learn from quantitative features over time.  
