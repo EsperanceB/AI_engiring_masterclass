@@ -22,14 +22,21 @@ Every stage's data lives in the same bucket under distinct prefixes: `raw/events
 
 ---
 
-## 1. Stage 1 — Ingestion simulation
+## 1. Stage 1 — Ingestion simulation (This choice was deliberate to simulate real data ingestion)
 
 ### Choice: API Gateway HTTP API + Lambda for the ingest endpoint
 `POST /events` is an `AWS::Serverless::HttpApi` (API Gateway v2) in front of a single Lambda (`IngestEventFunction`) that validates the JSON body and writes it to S3.
 
 **Why it matters**: HTTP APIs (v2) are cheaper and lower-latency than REST APIs (v1) for a simple proxy-to-Lambda pattern with no need for API keys, usage plans, or request/response transformation — and this endpoint needs none of that. Serverless (API Gateway + Lambda) means zero idle cost between simulated events and zero servers to patch.
 
-**Alternatives considered**: **REST API (v1)** — more features (usage plans, API keys, WAF integration) this project never needed, at higher cost per request. **Application Load Balancer + Fargate/EC2** — makes sense for sustained high-throughput ingestion; wrong shape for a bursty, low-volume simulator. **Kinesis Data Streams + Firehose** — the textbook "real" event-ingestion pattern (buffered, replayable, scales to very high throughput) — genuinely a stronger choice if this were a production system, but it's a second stateful service to run and pay for continuously; for a hobby-scale simulator that fires a few dozen events an hour, direct Lambda→S3 gets the same downstream data shape with far less infrastructure. **Direct client-to-S3 pre-signed URLs** — would remove the Lambda entirely, but then there's no server-side validation, sanitization, or control over the key layout, and CORS/security gets harder, not easier.
+**Alternatives considered**: 
+**REST API (v1)** — more features (usage plans, API keys, WAF integration) this project never needed, at higher cost per request.
+
+**Application Load Balancer + Fargate/EC2** — makes sense for sustained high-throughput ingestion; wrong shape for a bursty, low-volume simulator. 
+
+**Kinesis Data Streams + Firehose** — the textbook "real" event-ingestion pattern (buffered, replayable, scales to very high throughput) — genuinely a stronger choice if this were a production system, but it's a second stateful service to run and pay for continuously; for a hobby-scale simulator that fires a few dozen events an hour, direct Lambda→S3 gets the same downstream data shape with far less infrastructure. 
+
+**Direct client-to-S3 pre-signed URLs** — would remove the Lambda entirely, but then there's no server-side validation, sanitization, or control over the key layout, and CORS/security gets harder, not easier.
 
 ### Choice: two separate simulator implementations — in-browser JS + a headless Lambda
 An in-browser JavaScript simulator (for live, watchable demoing) and a completely separate Python port of the same logic running as a scheduled Lambda (`SimulatorRunnerFunction`), so realistic traffic keeps arriving even with no browser tab open.
@@ -43,14 +50,26 @@ An in-browser JavaScript simulator (for live, watchable demoing) and a completel
 
 **Why it matters**: this is the simplest possible "run this on a schedule" primitive AWS offers — no state machine, no external scheduler process, and it's declared directly in the SAM template as an `Events: Schedule` block on the function itself, so the schedule and the function it triggers live in the same file. The 10-minute offset between the two rules is deliberate: it gives the simulator's Lambda invocation (plus the API Gateway round trips it makes) a real window to finish and land data in S3 before the checker looks for it, rather than racing it.
 
-**Alternatives considered**: **AWS Step Functions** with a scheduled state machine — the right tool once the orchestration has branching, retries-with-backoff, or multiple dependent steps; this pipeline is "run one Lambda, then run another Lambda ten minutes later," which doesn't need a state machine to express. **Self-managed cron** on an EC2 instance — reintroduces a server to patch and pay for continuously, for a job that runs for seconds once an hour. **Managed Airflow (MWAA)** — genuinely powerful for complex multi-stage DAGs with cross-service dependencies, but it's a persistent, non-trivial-cost service (a standing environment, not a per-invocation charge) that would dominate this project's entire AWS bill for a scheduling need this simple.
+**Alternatives considered**: 
+
+**AWS Step Functions** with a scheduled state machine — the right tool once the orchestration has branching, retries-with-backoff, or multiple dependent steps; this pipeline is "run one Lambda, then run another Lambda ten minutes later," which doesn't need a state machine to express. 
+
+**Self-managed cron** on an EC2 instance — reintroduces a server to patch and pay for continuously, for a job that runs for seconds once an hour. 
+
+**Managed Airflow (MWAA)** — genuinely powerful for complex multi-stage DAGs with cross-service dependencies, but it's a persistent, non-trivial-cost service (a standing environment, not a per-invocation charge) that would dominate this project's entire AWS bill for a scheduling need this simple.
 
 ### Choice: SNS topic + email subscription + a single CloudWatch Alarm for missing-partition alerting
 `PartitionCheckerFunction` publishes a custom CloudWatch metric (`Northwind/Ingestion:PartitionPresent`, 0 or 1) every hour; a `LessThanThreshold` alarm with `TreatMissingData: breaching` watches it and notifies an SNS topic, which emails a subscriber.
 
 **Why it matters**: this is a genuine "detect a failed ingestion gap" mechanism, not just a log line — `TreatMissingData: breaching` is the specific detail that makes it actually reliable: if the *checker itself* fails to run or publish (not just "the data is missing"), the alarm still fires, because a "no data point at all" state is treated as a failure rather than silently ignored (CloudWatch's default `TreatMissingData: missing` would NOT alert in that scenario — an easy, common gap to leave in an alerting setup).
 
-**Alternatives considered**: **S3 Event Notifications** (fire on every `PutObject`) — tells you an object arrived, not that the *expected* hourly partition arrived; doesn't detect absence, only presence, so it can't catch a missed hour. **Direct Lambda→SES email** — cuts out SNS, but then there's no separate, reusable notification fan-out point if a second subscriber (Slack, PagerDuty) is ever added; SNS costs nothing extra to keep that door open. **AWS Chatbot → Slack** — nicer UX for a team, unnecessary for a single-recipient case study.
+**Alternatives considered**: 
+
+**S3 Event Notifications** (fire on every `PutObject`) — tells you an object arrived, not that the *expected* hourly partition arrived; doesn't detect absence, only presence, so it can't catch a missed hour. 
+
+**Direct Lambda→SES email** — cuts out SNS, but then there's no separate, reusable notification fan-out point if a second subscriber (Slack, PagerDuty) is ever added; SNS costs nothing extra to keep that door open. 
+
+**AWS Chatbot → Slack** — nicer UX for a team, unnecessary for a single-recipient case study.
 
 ### Choice: raw event S3 key layout — `raw/events/{event_type}/{yyyy}/{mm}/{dd}/{hh}/{event_id}-{suffix}.json`
 Partitioned by event type first, then by arrival time (server-side, not the client-supplied timestamp).
@@ -75,7 +94,13 @@ Two Glue Jobs (`ProductWeekEtlJob`, `InfraCapacityEtlJob`) run Spark transforms;
 
 **Why it matters**: Glue is *serverless* Spark — no cluster to provision, size, or keep warm between daily runs, and jobs are billed per DPU-second only while actually running. For a daily batch job that processes a modest, slowly-growing dataset (hundreds of thousands of small JSON events, aggregated to a few hundred weekly feature rows), that "pay only while running" property is exactly right.
 
-**Alternatives considered**: **EMR** — the same Spark engine, but you own cluster lifecycle (bootstrap time, instance sizing, idle-cluster cost if not torn down promptly) for a workload that doesn't need EMR's extra control (custom bootstrap actions, non-Spark frameworks, very large persistent clusters). **Athena CTAS/INSERT INTO queries** — genuinely viable for this data's actual complexity (it's not deeply nested or requiring iterative joins) and would have been cheaper still since there'd be no Spark startup overhead at all; the trade-off is losing Python-level control over the trickier parts of this specific transform (rolling 4-week averages, per-entity lag features, launch-week flags) that are far more natural to express in a DataFrame/Window-function API than in pure SQL window functions re-derived from scratch. **Lambda-based ETL** — fine at small scale, but 15-minute max Lambda timeout and no native distributed-Spark semantics make it the wrong tool once the transform involves grouped rolling-window computations across the full history (which this one deliberately does — see the job-bookmark decision below).
+**Alternatives considered**: 
+
+**EMR** — the same Spark engine, but you own cluster lifecycle (bootstrap time, instance sizing, idle-cluster cost if not torn down promptly) for a workload that doesn't need EMR's extra control (custom bootstrap actions, non-Spark frameworks, very large persistent clusters). 
+
+**Athena CTAS/INSERT INTO queries** — genuinely viable for this data's actual complexity (it's not deeply nested or requiring iterative joins) and would have been cheaper still since there'd be no Spark startup overhead at all; the trade-off is losing Python-level control over the trickier parts of this specific transform (rolling 4-week averages, per-entity lag features, launch-week flags) that are far more natural to express in a DataFrame/Window-function API than in pure SQL window functions re-derived from scratch. 
+
+**Lambda-based ETL** — fine at small scale, but 15-minute max Lambda timeout and no native distributed-Spark semantics make it the wrong tool once the transform involves grouped rolling-window computations across the full history (which this one deliberately does — see the job-bookmark decision below).
 
 ### Choice: Glue Crawlers for schema management, not hand-written DDL
 `RawEventsCrawler` and `CuratedFeaturesCrawler` infer schema and partitions directly from the S3 layout and populate the Data Catalog automatically.
@@ -89,7 +114,11 @@ Two Glue Jobs (`ProductWeekEtlJob`, `InfraCapacityEtlJob`) run Spark transforms;
 
 **Why it matters**: Glue Workflows are purpose-built for exactly this "crawl → transform → re-crawl" chain and are free to define (you only pay for the underlying crawler/job runs, not for the orchestration layer itself) — Step Functions would add per-state-transition cost and a second orchestration surface to maintain for a linear three-step chain that Glue already models natively.
 
-**Alternatives considered**: **Step Functions** — the right call if this chain needed parallel branches, human-approval steps, or cross-service orchestration beyond Glue; this one doesn't. **A single Lambda that calls `start_crawler`/`start_job_run`/polls for completion in a loop** — reinvents retry/state tracking that both Glue Workflows and Step Functions already provide, with none of the visibility (the AWS Console's Workflow graph view was used directly during debugging).
+**Alternatives considered**: 
+
+**Step Functions** — the right call if this chain needed parallel branches, human-approval steps, or cross-service orchestration beyond Glue; this one doesn't. 
+
+**A single Lambda that calls `start_crawler`/`start_job_run`/polls for completion in a loop** — reinvents retry/state tracking that both Glue Workflows and Step Functions already provide, with none of the visibility (the AWS Console's Workflow graph view was used directly during debugging).
 
 ### Choice: full recompute every run, job bookmarks explicitly disabled
 `"--job-bookmark-option": job-bookmark-disable` — every daily run reprocesses the entire raw event history from scratch, not just yesterday's new files.
@@ -160,7 +189,9 @@ Every model (built-in XGBoost, and later Prophet/LightGBM/SARIMAX/scikit-learn) 
 ### Choice: SageMaker Script Mode (`sagemaker.sklearn.estimator.SKLearn` as a common Framework Estimator) for Prophet, LightGBM, SARIMAX, and scikit-learn — rather than 4 separate custom Docker containers
 **Why it matters**: none of these four libraries have a dedicated SageMaker Framework Estimator, so the realistic choices were "pick one generic container and `pip install` each library's dependencies into it via `requirements.txt`" (Script Mode) or "build and maintain 4 separate custom container images" (BYOC). Script Mode won because the SageMaker-maintained scikit-learn container already has the training toolkit, S3 I/O, and hyperparameter-passing plumbing built in — each algorithm only needed a `train.py` entry point and a short `requirements.txt`, not a Dockerfile, an ECR repository, or an image-build/push pipeline.
 
-**Alternatives considered**: **BYOC** (custom Docker image per algorithm, pushed to ECR) — gives full control over the base image, exact library versions, and OS-level dependencies (relevant if, say, a library needed a system package the scikit-learn container lacks — none of these four did). It's the right call at production scale where image build/test/promotion is already a mature CI/CD pattern; for a 4-algorithm comparison in a case study, it would have meant maintaining 4 Dockerfiles and 4 ECR repos for a benefit (deeper environment control) this project never needed. This trade-off did cost something concrete later: the generic container's pinned scikit-learn version (1.2.1) didn't match the local evaluation environment's newer version (1.9.0), causing a real cross-version unpickling failure that had to be worked around with a pinned local venv — a direct, acknowledged consequence of choosing the shared generic container over per-algorithm control.
+**Alternatives considered**: 
+
+**BYOC** (custom Docker image per algorithm, pushed to ECR) — gives full control over the base image, exact library versions, and OS-level dependencies (relevant if, say, a library needed a system package the scikit-learn container lacks — none of these four did). It's the right call at production scale where image build/test/promotion is already a mature CI/CD pattern; for a 4-algorithm comparison in a case study, it would have meant maintaining 4 Dockerfiles and 4 ECR repos for a benefit (deeper environment control) this project never needed. This trade-off did cost something concrete later: the generic container's pinned scikit-learn version (1.2.1) didn't match the local evaluation environment's newer version (1.9.0), causing a real cross-version unpickling failure that had to be worked around with a pinned local venv — a direct, acknowledged consequence of choosing the shared generic container over per-algorithm control.
 
 ### Choice: an explicit `code_location` pointed at the project's own S3 bucket, rather than SageMaker's default session bucket
 **Why it matters**: this was a genuine bug fix, not a stylistic preference — the SKLearn Estimator's default behavior is to upload each job's packaged source code to a SageMaker-managed default bucket outside this project's own bucket, which the project's deliberately least-privilege IAM role has no grant on. The training container's own source-code download failed with a real `403 Forbidden` until `code_location` was pointed at the project bucket's already-permitted `training/{track}/code/` prefix — no new IAM statement needed, just directing the upload somewhere the existing policy already covers.
@@ -186,7 +217,13 @@ Stage 1 uses `AWS::Serverless::*` SAM transforms (built for Lambda-centric serve
 
 **Why it matters**: every resource in the project is declared in version-controlled YAML, deployed via `sam deploy`/`aws cloudformation deploy`, and — critically for the eventual teardown — removable as a single atomic unit via `aws cloudformation delete-stack` rather than by hunting down and deleting individual resources by hand. One template per stage (rather than one giant template) let each stage be deployed, updated, and eventually torn down independently, matching how the stages were actually built incrementally across sessions.
 
-**Alternatives considered**: **Terraform** — equally capable, cross-cloud, and arguably nicer state-diffing UX; not chosen because there was no cross-cloud requirement and staying inside native CloudFormation/SAM avoided adding a second state-management system (Terraform state files) to a project that could rely on CloudFormation's own managed state instead. **AWS CDK** — generates CloudFormation from actual code (Python/TypeScript), which is nice for programmatic resource generation at scale; overkill for templates of this size, and it would have added a build/synth step for no benefit at ~3 templates total. **ClickOps (manual console configuration)** — explicitly rejected throughout; every resource in this write-up exists because it's declared somewhere, which is also exactly why the "diff deployed code against committed code" check done immediately before teardown could confirm byte-for-byte that nothing had drifted out of version control.
+**Alternatives considered**: 
+
+**Terraform** — equally capable, cross-cloud, and arguably nicer state-diffing UX; not chosen because there was no cross-cloud requirement and staying inside native CloudFormation/SAM avoided adding a second state-management system (Terraform state files) to a project that could rely on CloudFormation's own managed state instead. 
+
+**AWS CDK** — generates CloudFormation from actual code (Python/TypeScript), which is nice for programmatic resource generation at scale; overkill for templates of this size, and it would have added a build/synth step for no benefit at ~3 templates total. 
+
+**ClickOps (manual console configuration)** — explicitly rejected throughout; every resource in this write-up exists because it's declared somewhere, which is also exactly why the "diff deployed code against committed code" check done immediately before teardown could confirm byte-for-byte that nothing had drifted out of version control.
 
 ### Choice: region `eu-west-2` (London) for every resource
 **Why it matters**: consistency — every stage's resources, the S3 bucket, and all IAM role trust policies live in one region, which avoids cross-region data-transfer cost and latency, and keeps every `describe-*`/`list-*` command in this write-up's own debugging sessions simple (no `--region` juggling between stages).
