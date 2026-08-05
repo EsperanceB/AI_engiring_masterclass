@@ -22,7 +22,7 @@ Every stage's data lives in the same bucket under distinct prefixes: `raw/events
 
 ---
 
-## 1. Stage 1 — Ingestion simulation
+## 1. Stage 1 — Ingestion simulation (This choice was deliberate to simulate real data ingestion)
 
 ### Choice: API Gateway HTTP API + Lambda for the ingest endpoint
 `POST /events` is an `AWS::Serverless::HttpApi` (API Gateway v2) in front of a single Lambda (`IngestEventFunction`) that validates the JSON body and writes it to S3.
