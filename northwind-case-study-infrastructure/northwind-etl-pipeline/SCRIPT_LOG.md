@@ -473,3 +473,165 @@ python scripts\register_prophet_champion.py --config configs\infra.json --prophe
 **Infra** (naive baseline rmse=4.046): the pooled tree-based models (xgboost, lightgbm, sklearn) are all substantially *worse* than baseline (+105% to +140% RMSE) - reconfirms Session 5's finding that a linear-trend extrapolation overshoots infra's genuinely saturating curve, now cleanly isolated from the earlier trend-add-back bug. **Prophet (native `growth=logistic`, `cap=98` - the generator's real ceiling) wins decisively: rmse 3.22, -20.4% vs. baseline, beating both the naive baseline and every other family**, including the existing XGBoost champion (8.32). SARIMAX also narrowly beats baseline (3.91, -3.3%) - its internal per-entity model selection chose the constant-trend variant (`trend='c'`) over linear (`trend='t'`) for all three services, an honest, structurally-forced exposure of the same saturation problem rather than a routed-around one.
 
 **Registered**: infra Prophet as `northwind-capacity-forecast/4` (`PendingManualApproval`) - the new champion. Its artifact bundles 3 independent per-entity Prophet models with no entity-routing inference handler implemented yet (`train.py` only defines the training entry point); real-time/batch serving is explicit Stage 4 scope, stated directly in the registration's description and `CustomerMetadataProperties`.
+
+---
+
+# Session 7 — Full teardown of cost-incurring infrastructure
+
+Goal: remove everything from the project that could incur ongoing cost, except S3 artifacts and SageMaker job/model history (both zero-cost to retain).
+
+## Q. Inventory before deleting anything
+
+```powershell
+aws cloudformation list-stacks --profile northwind --region eu-west-2 --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE
+aws sagemaker list-endpoints --profile northwind --region eu-west-2          # highest-risk check first: none found
+aws sagemaker list-notebook-instances --profile northwind --region eu-west-2 # none found
+aws sagemaker list-domains --profile northwind --region eu-west-2           # none found
+aws cloudformation list-stack-resources --stack-name northwind-ingestion-sim --profile northwind --region eu-west-2
+aws cloudformation list-stack-resources --stack-name northwind-etl-pipeline --profile northwind --region eu-west-2
+aws cloudformation list-stack-resources --stack-name northwind-training-pipeline --profile northwind --region eu-west-2
+aws glue get-triggers --profile northwind --region eu-west-2 --query "Triggers[].{Name:Name,Type:Type,Schedule:Schedule,State:State}"
+aws events list-rules --profile northwind --region eu-west-2 --query "Rules[].{Name:Name,Schedule:ScheduleExpression,State:State}"
+aws ec2 describe-instances --profile northwind --region eu-west-2
+aws ec2 describe-nat-gateways --profile northwind --region eu-west-2
+aws rds describe-db-instances --profile northwind --region eu-west-2
+```
+
+Found two live schedules driving real recurring cost: `northwind-simulator-hourly`/`northwind-partition-check-hourly` (EventBridge, hourly, `northwind-ingestion-sim` stack) and `northwind-trigger-start-raw-crawl` (Glue, daily `cron(0 3 * * ? *)`, `northwind-etl-pipeline` stack). No EC2/RDS/NAT/endpoints/notebooks/domains found anywhere.
+
+Before deleting, verified the deployed Lambda code and Glue scripts were byte-for-byte identical to what was already committed and pushed to GitHub (`aws lambda get-function`/`aws s3 cp` the deployed script, diffed against local) - confirmed clean, no drift, nothing lost by deleting.
+
+## R. Deletion
+
+```powershell
+aws cloudformation delete-stack --stack-name northwind-ingestion-sim --profile northwind --region eu-west-2
+aws cloudformation delete-stack --stack-name northwind-etl-pipeline --profile northwind --region eu-west-2
+```
+
+`northwind-training-pipeline` (IAM role + 2 Model Package Groups, zero ongoing cost, holds the model registry) and `aws-sam-cli-managed-default` (SAM's own staging bucket) deliberately left alone. The unrelated pre-existing `churn-job` Glue job also left alone.
+
+## S. Verification
+
+```powershell
+aws cloudformation describe-stacks --stack-name northwind-ingestion-sim --profile northwind --region eu-west-2   # "does not exist" - confirmed deleted
+aws cloudformation describe-stacks --stack-name northwind-etl-pipeline --profile northwind --region eu-west-2    # "does not exist" - confirmed deleted
+aws events list-rules --profile northwind --region eu-west-2                    # empty
+aws lambda list-functions --profile northwind --region eu-west-2                # empty
+aws glue get-jobs --profile northwind --region eu-west-2                        # only churn-job remains
+aws glue get-triggers --profile northwind --region eu-west-2                    # empty
+aws s3 ls s3://northwind-case-study-ml-ai-engineering/ --profile northwind      # data intact
+aws sagemaker list-model-package-groups --profile northwind --region eu-west-2  # both groups intact
+```
+
+Full teardown confirmed: nothing scheduled, nothing polling, nothing idle-billing. Everything removed is recoverable from the CloudFormation templates already committed to GitHub.
+
+## T. Cost report correction (credits were masking the real usage cost)
+
+`aws ce get-cost-and-usage` initially showed ~$0.00/day for the whole project - net of credits, not the real figure. Re-queried grouped by `RECORD_TYPE`:
+
+```powershell
+aws ce get-cost-and-usage --time-period Start=2026-07-15,End=2026-08-01 --granularity MONTHLY --metrics "UnblendedCost" --group-by Type=DIMENSION,Key=RECORD_TYPE --profile northwind --region us-east-1
+aws ce get-cost-and-usage --time-period Start=2026-07-15,End=2026-08-01 --granularity MONTHLY --metrics "UnblendedCost" --group-by Type=DIMENSION,Key=SERVICE --filter file://ce_filter.json --profile northwind --region us-east-1   # filter: RECORD_TYPE=Usage
+```
+
+Real usage cost: **$57.51**, fully offset by a matching **-$57.51 credit**, net billed $0.00. Breakdown: AWS Glue $36.52 (63.5%, the daily full-recompute ETL job - the single biggest cost driver in the project), Amazon S3 $20.34 (35.4%, mostly request volume from the same daily full-history rescan), Amazon SageMaker $0.71 (1.2%, cheap exactly because training jobs were short-lived and Spot), the rest negligible. Written up in `PROJECT_COST_AND_DURATION.md`.
+
+---
+
+# Session 8 — Cross-account deployment + monitoring proof-of-concept (executed and fully torn down)
+
+Goal: validate `DEPLOYMENT_AND_MONITORING_PLAN.md`'s design for real, in a second AWS account, rather than leaving it purely hypothetical - specifically to also exercise the monitoring alarms end-to-end.
+
+## U. Target account selection
+
+```powershell
+aws configure list-profiles
+aws sts get-caller-identity --profile default            # account 0XXXXXXXXXXX
+aws sts get-caller-identity --profile ace-aws-interview   # account 7XXXXXXXXXXX
+aws sts get-caller-identity --profile myprofile           # account 7XXXXXXXXXXX (same account, second profile name)
+aws sts get-caller-identity --profile demo-admin          # invalid/expired credentials
+```
+
+User selected the `myprofile`/`ace-aws-interview` account (`7XXXXXXXXXXX`) - an account with its own unrelated pre-existing "interview prep" workload (own S3 buckets, own IAM users), confirmed left untouched throughout.
+
+## V. Artifact selection and cross-account copy
+
+```powershell
+aws sagemaker list-model-packages --model-package-group-name northwind-subscriptions-forecast --profile northwind --region eu-west-2
+aws sagemaker describe-model-package --model-package-name arn:aws:sagemaker:eu-west-2:7XXXXXXXXXXX:model-package/northwind-subscriptions-forecast/3 --profile northwind --region eu-west-2
+```
+
+Selected business track v3 (pooled XGBoost hybrid) - simplest well-specified artifact, trend coefficients already recorded in its own `CustomerMetadataProperties`.
+
+Pull-based cross-account copy (target account reads from source) failed: `AccessDenied ... kms:Decrypt` - the source object's SSE-KMS key turned out to be the AWS-managed `aws/s3` key, whose policy cannot be edited or granted cross-account (confirmed directly: `kms:CreateGrant` on it was denied even to the source account's own `northwind_user`). Fixed by reversing the direction - granted the source account temporary `s3:PutObject` on a new target-account bucket, then copied using the SOURCE account's own credentials (push, not pull):
+
+```powershell
+aws s3 mb s3://northwind-test-deploy-7XXXXXXXXXXX --region eu-west-2 --profile myprofile
+aws s3api put-bucket-policy --bucket northwind-test-deploy-7XXXXXXXXXXX --policy file://target_bucket_policy.json --profile myprofile   # temp: allow source account s3:PutObject
+aws s3 cp s3://northwind-case-study-ml-ai-engineering/models/business/output/northwind-business-260726-1403-013-98a916bf/output/model.tar.gz s3://northwind-test-deploy-7XXXXXXXXXXX/models/business-v3/model.tar.gz --profile northwind --region eu-west-2
+aws s3api delete-bucket-policy --bucket northwind-test-deploy-7XXXXXXXXXXX --profile myprofile   # revoked immediately after the single copy
+```
+
+## W. Target-account IAM role, custom inference script, and Model resource
+
+```powershell
+aws iam create-role --role-name northwind-test-sagemaker-execution-role --assume-role-policy-document file://trust_policy.json --profile myprofile
+aws iam put-role-policy --role-name northwind-test-sagemaker-execution-role --policy-name northwind-test-sagemaker-scoped-access --policy-document file://execution_policy.json --profile myprofile
+```
+
+Wrote a custom `inference.py` (trend-add-back using the coefficients from the model package's own metadata: `53.9767 3.2961 -1.6000 -1.5882`), packaged as `sourcedir.tar.gz`, uploaded, and wired in via the standard Script Mode env vars:
+
+```powershell
+aws sagemaker create-model --model-name northwind-test-business-v3 --primary-container file://primary_container.json --execution-role-arn arn:aws:iam::7XXXXXXXXXXX:role/northwind-test-sagemaker-execution-role --profile myprofile --region eu-west-2
+```
+
+## X. Deployment - Batch Transform blocked by a zero quota, switched to a real-time endpoint
+
+```powershell
+aws sagemaker create-transform-job ...   # ResourceLimitExceeded: ml.m5.large for transform job usage quota is 0
+aws service-quotas list-service-quotas --service-code sagemaker --profile myprofile --region eu-west-2 --query "Quotas[?contains(QuotaName,'transform job')]"   # every instance type: 0.0
+aws service-quotas list-service-quotas --service-code sagemaker --profile myprofile --region eu-west-2 --query "Quotas[?QuotaName=='ml.m5.large for endpoint usage']"   # 4.0 - different quota pool, non-zero
+```
+
+```powershell
+aws sagemaker create-endpoint-config --endpoint-config-name northwind-test-business-v3-config --production-variants file://production_variants.json --profile myprofile --region eu-west-2
+aws sagemaker create-endpoint --endpoint-name northwind-test-business-v3-endpoint --endpoint-config-name northwind-test-business-v3-config --profile myprofile --region eu-west-2
+aws sagemaker wait endpoint-in-service --endpoint-name northwind-test-business-v3-endpoint --profile myprofile --region eu-west-2
+```
+
+## Y. Verification - independent local reproduction, and a real, useful discrepancy found
+
+```powershell
+aws sagemaker-runtime invoke-endpoint --endpoint-name northwind-test-business-v3-endpoint --content-type text/csv --body fileb://batch_input.csv --profile myprofile --region eu-west-2 endpoint_output.csv
+```
+
+Endpoint RMSE against 24 known historical test rows: **78.667379** - did not match the registered model's own recorded `test_rmse_final_hybrid` of 60.89. Investigated by re-running the *exact same booster* locally against the *exact same current* `business_test.csv`/`business_test_trend.csv` (downloaded straight from S3, no local caching): local RMSE also **78.667379**, predictions matching the endpoint's to displayed precision. Confirms the deployment itself is correct; the gap from 60.89 is because `test.csv` in S3 is a mutable object that later `prepare_training_data.py` reruns (Session 6) silently overwrote - the exact snapshot behind the original 60.89 no longer exists to re-check against. A real data-governance finding, not a deployment bug.
+
+## Z. Monitoring - built, and proven to actually fire
+
+```powershell
+aws sns create-topic --name northwind-test-deploy-alerts --profile myprofile --region eu-west-2
+aws sns subscribe --topic-arn arn:aws:sns:eu-west-2:7XXXXXXXXXXX:northwind-test-deploy-alerts --protocol email --notification-endpoint eXXXXXXXXXXXXXXXXXX@gmail.com --profile myprofile --region eu-west-2
+aws cloudwatch put-metric-alarm --alarm-name northwind-test-endpoint-5xx-errors ...           # operational health, mirrors Stage 1's MissingPartitionAlarm pattern
+aws cloudwatch put-metric-data --namespace "NorthwindTest/Deployment" --metric-name ForecastRMSE --dimensions Track=business,ModelVersion=v3 --value 78.667379 --profile myprofile --region eu-west-2
+aws cloudwatch put-metric-alarm --alarm-name northwind-test-business-forecast-quality ...     # threshold 87.5, the naive baseline
+```
+
+Deliberately published a synthetic bad value (150.0) to the quality metric to prove the alarm actually transitions to `ALARM`, not just sit unverified in `OK` - confirmed it fired (`"Threshold Crossed: 1 datapoint [150.0] was greater than the threshold (87.5)"`), then republished the real value to restore an honest state.
+
+## AA. Full teardown, in dependency order, with verification
+
+```powershell
+aws cloudwatch delete-alarms --alarm-names northwind-test-endpoint-5xx-errors northwind-test-business-forecast-quality --profile myprofile --region eu-west-2
+aws sagemaker delete-endpoint --endpoint-name northwind-test-business-v3-endpoint --profile myprofile --region eu-west-2
+aws sagemaker wait endpoint-deleted --endpoint-name northwind-test-business-v3-endpoint --profile myprofile --region eu-west-2
+aws sagemaker delete-endpoint-config --endpoint-config-name northwind-test-business-v3-config --profile myprofile --region eu-west-2
+aws sagemaker delete-model --model-name northwind-test-business-v3 --profile myprofile --region eu-west-2
+aws iam delete-role-policy --role-name northwind-test-sagemaker-execution-role --policy-name northwind-test-sagemaker-scoped-access --profile myprofile
+aws iam delete-role --role-name northwind-test-sagemaker-execution-role --profile myprofile
+aws sns delete-topic --topic-arn arn:aws:sns:eu-west-2:7XXXXXXXXXXX:northwind-test-deploy-alerts --profile myprofile --region eu-west-2
+aws s3 rm s3://northwind-test-deploy-7XXXXXXXXXXX --recursive --profile myprofile --region eu-west-2
+aws s3api delete-bucket --bucket northwind-test-deploy-7XXXXXXXXXXX --region eu-west-2 --profile myprofile
+```
+
+Verified every category empty/not-found afterward (endpoints, endpoint configs, models, the IAM role, SNS topics, the S3 bucket, CloudWatch alarms, all filtered to `northwind*`/`northwind-test*`). Target account confirmed back to exactly its pre-test state. Full write-up, with the same Choice/Why-it-matters/Alternatives structure as the rest of the infrastructure decisions, added to `INFRASTRUCTURE_DECISIONS.md` §6.
